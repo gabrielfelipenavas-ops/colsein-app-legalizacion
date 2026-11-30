@@ -18,7 +18,7 @@ export default function LoginPage() {
     setError('');
     setLoading(true);
     try {
-      await login(email, password);
+      await login(email.trim().toLowerCase(), password);
       navigate('/');
     } catch (err) {
       setError(err.response?.data?.error || 'Error al iniciar sesión');
@@ -46,8 +46,10 @@ export default function LoginPage() {
           <h2 className="text-lg font-bold text-center mb-6">Iniciar Sesión</h2>
           <form onSubmit={handleSubmit}>
             <div className="mb-4">
-              <label className="label-field">Correo electrónico</label>
-              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="tu.nombre@colsein.co" className="input-field" autoFocus required />
+              <label className="label-field">Usuario (tu correo electrónico)</label>
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="tu.nombre@colsein.co" className="input-field" autoFocus required
+                autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="username" />
+              <p className="text-[10px] text-slate-400 mt-1">No importa si lo escribes en mayúsculas o minúsculas.</p>
             </div>
             <div className="mb-4">
               <label className="label-field">Contraseña</label>

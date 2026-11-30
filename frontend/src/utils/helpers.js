@@ -77,6 +77,15 @@ export const ESTADOS_LABEL = {
   anticipo_girado: 'Anticipo girado', legalizado: 'Legalizado',
 };
 
+// Etiquetas para documentos con flujo de revisión (legalizaciones y
+// kilometraje): "rechazado" significa que el revisor/gerente lo DEVOLVIÓ para
+// que el colaborador lo corrija y lo vuelva a enviar.
+export const ESTADOS_FLUJO_LABEL = {
+  borrador: 'Borrador', enviado: 'Enviado · en revisión', revisado: 'Revisado · falta aprobación',
+  aprobado: 'Aprobado', rechazado: 'Devuelto para corrección',
+};
+export const ESTADOS_BLOQUEADOS = ['enviado', 'revisado', 'aprobado'];
+
 export const ESTADOS_COLOR = {
   borrador: 'bg-slate-100 text-slate-600',
   enviado: 'bg-blue-100 text-blue-700',

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { NavLink, Outlet, Navigate } from 'react-router-dom';
-import { Home, Route, Camera, FileText, BarChart3, Users, Shield, CheckSquare, Calculator, LogOut, KeyRound, PenLine } from 'lucide-react';
+import { Home, Route, Camera, FileText, BarChart3, Users, Shield, CheckSquare, Calculator, LogOut, KeyRound, PenLine, Network } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import NotificationsPanel from './NotificationsPanel';
 import ChangePasswordModal from './ChangePasswordModal';
@@ -20,7 +20,7 @@ const baseTabs = [
 const approverTab = { to: '/aprobaciones', icon: CheckSquare, label: 'Aprobar' };
 const contabilidadTab = { to: '/contabilidad', icon: Calculator, label: 'Contab.' };
 const CONTABLE_ROLES = ['contabilidad', 'administrador', 'gerente_general', 'presidente'];
-const adminTabs = [{ to: '/usuarios', icon: Users, label: 'Usuarios' }];
+const adminTabs = [{ to: '/usuarios', icon: Users, label: 'Usuarios' }, { to: '/organigrama', icon: Network, label: 'Organig.' }];
 const ADMIN_ROLES = ['administrador', 'gerente_general', 'presidente'];
 
 export default function AppLayout() {

@@ -41,6 +41,8 @@ const User = sequelize.define('User', {
   rol: { type: Sequelize.ENUM('comercial', 'lider_regional', 'gerente_ventas', 'control_interno', 'administrador', 'contabilidad', 'gerente_general', 'presidente', 'gerente_aveva', 'desarrollador_aveva', 'asistente_gerencia'), defaultValue: 'comercial' },
   zona: Sequelize.STRING(100),
   lider_regional_id: Sequelize.INTEGER,
+  // Jefe directo en el organigrama (ver services/equipo.js)
+  jefe_id: Sequelize.INTEGER,
   vehiculo_tipo: { type: Sequelize.ENUM('CARRO', 'MOTO'), defaultValue: 'CARRO' },
   placa: Sequelize.STRING(10),
   telefono: Sequelize.STRING(20),
@@ -187,7 +189,14 @@ const Expense = sequelize.define('Expense', {
   imagen_url: Sequelize.STRING(500),
   imagen_thumbnail: Sequelize.STRING(500),
   datos_ocr: Sequelize.JSONB,
+  // Visto bueno de la asistente de gerencia ("Revisado") ...
   validado: { type: Sequelize.BOOLEAN, defaultValue: false },
+  revisado_por: Sequelize.INTEGER,
+  fecha_revision: Sequelize.DATE,
+  // ... y del gerente que aprueba ("Aprobado"). Ambos en verde = pasa a contabilidad.
+  aprobado: { type: Sequelize.BOOLEAN, defaultValue: false },
+  aprobado_por: Sequelize.INTEGER,
+  fecha_aprobacion: Sequelize.DATE,
   observaciones: Sequelize.TEXT,
 }, { tableName: 'expenses', underscored: true });
 
@@ -256,6 +265,10 @@ const Trip = sequelize.define('Trip', {
   // ruta: geometría de las calles [[lat,lng], ...] para dibujar el recorrido real
   ruta: { type: Sequelize.JSONB, allowNull: true },
   metodo: { type: Sequelize.ENUM('ruta', 'interno'), allowNull: true },
+  // track: trazo real tomado por el celular mientras el recorrido está en curso
+  // [{ lat, lng, acc, ts }] (GPS, wifi o red celular) y los km medidos sobre él
+  track: { type: Sequelize.JSONB, allowNull: true },
+  km_gps: { type: Sequelize.DECIMAL(10, 2), allowNull: true },
   total_km_estimado: { type: Sequelize.DECIMAL(10, 2), defaultValue: 0 },
   total_km_confirmado: { type: Sequelize.DECIMAL(10, 2), allowNull: true },
 }, { tableName: 'trips', underscored: true });

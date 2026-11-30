@@ -119,4 +119,42 @@ async function estimateRoute(points) {
   return estimateInternal(clean);
 }
 
-module.exports = { estimateRoute, haversineKm };
+// Kilómetros recorridos sobre el TRAZO REAL que el celular fue tomando
+// durante el recorrido ([{ lat, lng, acc, ts }], acc = precisión en metros).
+//
+// El navegador entrega posiciones de GPS (precisión ~5-30 m), wifi (~20-100 m)
+// o red celular / triangulación de antenas (~300-3000 m). Para no sumar
+// "ruido" como si fueran kilómetros:
+//  - Se usan solo los puntos con precisión de 200 m o mejor; si el recorrido
+//    solo tiene puntos de red celular, se usan esos (con su error).
+//  - Un movimiento menor que el error de la medición no cuenta (el celular
+//    quieto "salta" algunos metros).
+//  - Un salto imposible (> 180 km/h) se descarta como punto erróneo.
+//  - Un tramo largo sin puntos (> 1 km, p. ej. se perdió la señal) se mide en
+//    línea recta × factor de carretera, porque la recta subestima la vía.
+const PRECISION_UTIL_M = 200;
+const VELOCIDAD_MAX_KMH = 180;
+function kmDeTrazo(track) {
+  const pts = (track || [])
+    .filter((p) => p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng)))
+    .map((p) => ({ lat: Number(p.lat), lng: Number(p.lng), acc: Number.isFinite(Number(p.acc)) ? Number(p.acc) : null, ts: Number(p.ts) || 0 }))
+    .sort((a, b) => a.ts - b.ts);
+  if (pts.length < 2) return 0;
+  const buenos = pts.filter((p) => p.acc == null || p.acc <= PRECISION_UTIL_M);
+  const usar = buenos.length >= 2 ? buenos : pts;
+
+  let total = 0;
+  let ultimo = usar[0];
+  for (const p of usar.slice(1)) {
+    const d = haversineKm(ultimo, p);
+    const umbral = Math.max(0.02, ((ultimo.acc ?? 20) + (p.acc ?? 20)) / 2 / 1000);
+    if (d < umbral) continue; // no se movió realmente: es el error de la medición
+    const horas = (p.ts - ultimo.ts) / 3600000;
+    if (horas > 0 && d / horas > VELOCIDAD_MAX_KMH) continue; // salto imposible
+    total += d > 1 ? d * ROAD_FACTOR : d;
+    ultimo = p;
+  }
+  return Math.round(total * 100) / 100;
+}
+
+module.exports = { estimateRoute, haversineKm, kmDeTrazo };

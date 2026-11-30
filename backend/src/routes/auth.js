@@ -12,7 +12,10 @@ const archivos = require('../services/archivos');
 
 // POST /api/auth/login
 router.post('/login', [
-  body('email').isEmail().normalizeEmail(),
+  // El correo ES el usuario: se acepta con mayúsculas o minúsculas y con espacios
+  // alrededor. (No se usa normalizeEmail: a los correos de Gmail les quita los
+  // puntos y el usuario dejaba de coincidir con el guardado.)
+  body('email').trim().isEmail(),
   body('password').isLength({ min: 4 }),
 ], async (req, res) => {
   try {
@@ -20,11 +23,21 @@ router.post('/login', [
     if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
 
     const { email, password } = req.body;
-    const user = await db.User.findOne({ where: { email, activo: true } });
+    // El correo se compara sin importar mayúsculas ni espacios: un usuario
+    // creado como "Nombre.Apellido@colsein.com.co " (mayúscula automática del
+    // celular o espacio al final) no podía entrar escribiéndolo en minúsculas.
+    const correo = String(email || '').trim().toLowerCase();
+    const user = await db.User.findOne({
+      where: db.sequelize.where(db.sequelize.fn('lower', db.sequelize.fn('trim', db.sequelize.col('email'))), correo),
+    });
     if (!user) return res.status(401).json({ error: 'Credenciales incorrectas' });
 
     const valid = await bcrypt.compare(password, user.password_hash);
     if (!valid) return res.status(401).json({ error: 'Credenciales incorrectas' });
+    // Solo con la contraseña correcta se informa que el usuario está desactivado
+    if (!user.activo) {
+      return res.status(403).json({ error: 'Tu usuario está desactivado. Pide al administrador que lo active.' });
+    }
 
     const token = jwt.sign({ id: user.id, rol: user.rol }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES_IN || '7d' });
 

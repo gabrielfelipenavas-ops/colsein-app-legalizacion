@@ -1,11 +1,15 @@
 import { useState, useEffect } from 'react';
 import { CheckCircle, XCircle, Eye, X, FileText, Route, Briefcase, Image as ImageIcon, MapPin, Calendar, User, Bell, ClipboardCheck, Check, Download } from 'lucide-react';
 import { kmAPI, anticipoAPI, legalizationAPI, expenseAPI, authorizationAPI, reportAPI } from '../services/api';
-import { fmt, dateStr, monthName, ESTADOS_LABEL, ESTADOS_COLOR } from '../utils/helpers';
+import { fmt, dateStr, monthName, ESTADOS_LABEL, ESTADOS_FLUJO_LABEL, ESTADOS_COLOR } from '../utils/helpers';
 import { useAuth } from '../context/AuthContext';
+import SoporteViewer from '../components/SoporteViewer';
+import VistosBuenos from '../components/VistosBuenos';
+import MensajeRevisor from '../components/MensajeRevisor';
 
-function StatusBadge({ status }) {
-  const label = ESTADOS_LABEL[status] || status;
+// flujo: legalizaciones y kilometraje ("rechazado" = devuelto para corrección)
+function StatusBadge({ status, flujo = false }) {
+  const label = (flujo ? ESTADOS_FLUJO_LABEL[status] : ESTADOS_LABEL[status]) || status;
   const color = ESTADOS_COLOR[status] || 'bg-slate-100 text-slate-600';
   return <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold ${color}`}>{label}</span>;
 }
@@ -14,6 +18,18 @@ function ImageThumb({ src, alt }) {
   const [open, setOpen] = useState(false);
   if (!src) return null;
   const url = src.startsWith('http') ? src : src;
+  // Soportes en PDF: no se pueden mostrar como imagen; se abren en el visor
+  if (url.toLowerCase().split('?')[0].endsWith('.pdf')) {
+    return (
+      <>
+        <button onClick={() => setOpen(true)} className="w-16 h-16 rounded-lg border border-blue-200 bg-blue-50 flex flex-col items-center justify-center text-blue-600" title="Ver soporte PDF">
+          <FileText size={20} />
+          <span className="text-[9px] font-bold mt-0.5">PDF</span>
+        </button>
+        {open && <SoporteViewer src={url} isPdf onClose={() => setOpen(false)} />}
+      </>
+    );
+  }
   return (
     <>
       <button onClick={() => setOpen(true)} className="block">
@@ -29,7 +45,9 @@ function ImageThumb({ src, alt }) {
   );
 }
 
-function ApprovalActions({ onApprove, onReject, disabled }) {
+// devolver: en legalizaciones y kilometraje "rechazar" significa DEVOLVER al
+// colaborador para que corrija y reenvíe (el gerente la vuelve a recibir).
+function ApprovalActions({ onApprove, onReject, disabled, devolver = false }) {
   const [showRejectForm, setShowRejectForm] = useState(false);
   const [comentarios, setComentarios] = useState('');
   const [loading, setLoading] = useState(false);
@@ -55,11 +73,11 @@ function ApprovalActions({ onApprove, onReject, disabled }) {
     <div className="space-y-2">
       {showRejectForm && (
         <div className="bg-red-50 border border-red-200 rounded-xl p-3">
-          <label className="text-xs font-semibold text-red-700 mb-1 block">Motivo de rechazo (obligatorio)</label>
+          <label className="text-xs font-semibold text-red-700 mb-1 block">{devolver ? 'Mensaje para el colaborador: ¿qué debe corregir? (obligatorio)' : 'Motivo de rechazo (obligatorio)'}</label>
           <textarea
             value={comentarios}
             onChange={e => setComentarios(e.target.value)}
-            placeholder="Explica por qué no se autoriza..."
+            placeholder={devolver ? 'Ej: La factura del 12/11 no tiene NIT; el valor del almuerzo no coincide con el soporte...' : 'Explica por qué no se autoriza...'}
             rows={3}
             className="w-full border border-red-200 rounded-lg p-2 text-sm bg-white"
           />
@@ -79,13 +97,13 @@ function ApprovalActions({ onApprove, onReject, disabled }) {
           <>
             <button onClick={() => setShowRejectForm(false)} className="btn-outline flex-1 !py-2.5 !text-xs">Cancelar</button>
             <button onClick={handleReject} disabled={loading} className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-red-500 text-white hover:bg-red-600 disabled:opacity-50 flex items-center justify-center gap-1">
-              <XCircle size={14} /> {loading ? 'Rechazando...' : 'Confirmar rechazo'}
+              <XCircle size={14} /> {loading ? 'Enviando...' : (devolver ? 'Devolver con este mensaje' : 'Confirmar rechazo')}
             </button>
           </>
         ) : (
           <>
             <button onClick={() => setShowRejectForm(true)} className="flex-1 py-2.5 rounded-xl text-xs font-bold border border-red-300 text-red-600 bg-white hover:bg-red-50 flex items-center justify-center gap-1">
-              <XCircle size={14} /> Rechazar
+              <XCircle size={14} /> {devolver ? 'Pedir cambios' : 'Rechazar'}
             </button>
             <button onClick={handleApprove} disabled={loading} className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-50 flex items-center justify-center gap-1">
               <CheckCircle size={14} /> {loading ? 'Aprobando...' : 'Aprobar'}
@@ -97,7 +115,8 @@ function ApprovalActions({ onApprove, onReject, disabled }) {
   );
 }
 
-function KilometrajeReview({ report, onClose, onAction, canAct }) {
+function KilometrajeReview({ report, onClose, onAction, canAct, canReview: puedeRevisar, onReviewAction }) {
+  const canReview = puedeRevisar && !canAct;
   const entries = report.entries || [];
   return (
     <Modal title={`Reporte Km — ${monthName(report.periodo_mes - 1)} ${report.periodo_anio}`} onClose={onClose}>
@@ -105,7 +124,8 @@ function KilometrajeReview({ report, onClose, onAction, canAct }) {
         <div className="bg-slate-50 rounded-xl p-3">
           <div className="flex items-center gap-2 text-sm font-bold mb-1"><User size={14} /> {report.User?.nombre}</div>
           <p className="text-xs text-slate-500">CC {report.User?.cedula} · {report.User?.zona} · {report.User?.vehiculo_tipo} {report.User?.placa}</p>
-          <div className="mt-2"><StatusBadge status={report.estado} /></div>
+          <div className="mt-2"><StatusBadge status={report.estado} flujo /></div>
+          <MensajeRevisor obs={report.ultima_observacion} estado={report.estado} queCorregir="los registros" />
         </div>
 
         <div className="grid grid-cols-2 gap-2">
@@ -133,7 +153,10 @@ function KilometrajeReview({ report, onClose, onAction, canAct }) {
             {entries.map(e => (
               <div key={e.id} className="border border-slate-200 rounded-xl p-3">
                 <div className="flex justify-between mb-1">
-                  <p className="text-xs font-bold">{e.cliente_nombre}</p>
+                  <p className="text-xs font-bold">
+                    {e.cliente_nombre}
+                    {e.Client?.nit && <span className="block text-[10px] font-normal text-slate-400 font-mono">NIT {e.Client.nit}</span>}
+                  </p>
                   <p className="text-[10px] text-slate-400">{dateStr(e.fecha)}</p>
                 </div>
                 <div className="grid grid-cols-3 gap-2 text-[10px] text-slate-500 mb-2">
@@ -180,18 +203,22 @@ function KilometrajeReview({ report, onClose, onAction, canAct }) {
           </div>
         </div>
 
-        {report.observaciones && (
-          <div className="bg-amber-50 border border-amber-200 rounded-xl p-3">
-            <p className="text-[10px] font-bold text-amber-700">Observaciones previas</p>
-            <p className="text-xs text-amber-900 mt-1">{report.observaciones}</p>
-          </div>
+        {canReview && (
+          <ReviewActions
+            titulo="Revisión del reporte de kilometraje"
+            onReview={(c) => onReviewAction('revisar', c)}
+            onReturn={(c) => onReviewAction('rechazar', c)}
+          />
         )}
 
-        <ApprovalActions
-          disabled={!canAct}
-          onApprove={(c) => onAction('aprobar', c)}
-          onReject={(c) => onAction('rechazar', c)}
-        />
+        {(canAct || !canReview) && (
+          <ApprovalActions
+            devolver
+            disabled={!canAct}
+            onApprove={(c) => onAction('aprobar', c)}
+            onReject={(c) => onAction('rechazar', c)}
+          />
+        )}
       </div>
     </Modal>
   );
@@ -261,7 +288,7 @@ function AnticipoReview({ anticipo, onClose, onAction, canAct }) {
 
 // Acciones del REVISOR (asistente de gerencia / control interno / gerentes):
 // marcar la legalización como revisada o devolverla con comentario.
-function ReviewActions({ onReview, onReturn, pendingCount }) {
+function ReviewActions({ onReview, onReturn, pendingCount = 0, titulo = 'Revisión de facturas' }) {
   const [showReturnForm, setShowReturnForm] = useState(false);
   const [comentarios, setComentarios] = useState('');
   const [loading, setLoading] = useState(false);
@@ -282,10 +309,10 @@ function ReviewActions({ onReview, onReturn, pendingCount }) {
 
   return (
     <div className="space-y-2 border-t border-slate-100 pt-3">
-      <p className="text-[10px] font-bold text-violet-600 uppercase tracking-wide flex items-center gap-1"><ClipboardCheck size={12} /> Revisión de facturas</p>
+      <p className="text-[10px] font-bold text-violet-600 uppercase tracking-wide flex items-center gap-1"><ClipboardCheck size={12} /> {titulo}</p>
       {showReturnForm ? (
         <div className="bg-red-50 border border-red-200 rounded-xl p-3">
-          <label className="text-xs font-semibold text-red-700 mb-1 block">Motivo de la devolución (obligatorio)</label>
+          <label className="text-xs font-semibold text-red-700 mb-1 block">Mensaje para el colaborador: ¿qué debe corregir? (obligatorio)</label>
           <textarea value={comentarios} onChange={e => setComentarios(e.target.value)} rows={3}
             placeholder="Explica qué facturas están mal o qué falta corregir..."
             className="w-full border border-red-200 rounded-lg p-2 text-sm bg-white" />
@@ -306,7 +333,7 @@ function ReviewActions({ onReview, onReturn, pendingCount }) {
         ) : (
           <>
             <button onClick={() => setShowReturnForm(true)} className="flex-1 py-2.5 rounded-xl text-xs font-bold border border-red-300 text-red-600 bg-white hover:bg-red-50 flex items-center justify-center gap-1">
-              <XCircle size={14} /> Devolver
+              <XCircle size={14} /> Pedir cambios
             </button>
             <button onClick={handleReview} disabled={loading} className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-violet-500 text-white hover:bg-violet-600 disabled:opacity-50 flex items-center justify-center gap-1">
               <ClipboardCheck size={14} /> {loading ? 'Guardando...' : 'Marcar revisada'}
@@ -318,7 +345,10 @@ function ReviewActions({ onReview, onReturn, pendingCount }) {
   );
 }
 
-function LegalizacionReview({ legalizacion, onClose, onAction, canAct, canReview, onReviewAction }) {
+function LegalizacionReview({ legalizacion, onClose, onAction, canAct, canReview: puedeRevisar, onReviewAction }) {
+  // Cada quien con su marca: la asistente pone "Revisado" y el gerente que
+  // aprueba pone "Aprobado". Si el usuario puede aprobar, ve solo lo suyo.
+  const canReview = puedeRevisar && !canAct;
   let extra = {};
   try { extra = JSON.parse(legalizacion.observaciones_imprevistos || '{}'); } catch {}
   // Copia local de los gastos para reflejar la validación de facturas al instante
@@ -337,7 +367,22 @@ function LegalizacionReview({ legalizacion, onClose, onAction, canAct, canReview
     }
   };
 
+  // Visto bueno "Aprobado" del gerente, factura por factura
+  const [approving, setApproving] = useState(null);
+  const toggleAprobado = async (exp) => {
+    setApproving(exp.id);
+    try {
+      const { data } = await expenseAPI.approve(exp.id, !exp.aprobado);
+      setExpenses(prev => prev.map(e => (e.id === exp.id ? { ...e, aprobado: data.aprobado } : e)));
+    } catch (err) {
+      alert(err.response?.data?.error || 'Error al aprobar la factura');
+    } finally {
+      setApproving(null);
+    }
+  };
+
   const pendingCount = expenses.filter(e => !e.validado).length;
+  const sinAprobar = expenses.filter(e => !e.aprobado).length;
 
   const descargar = async (tipo) => {
     try {
@@ -360,11 +405,12 @@ function LegalizacionReview({ legalizacion, onClose, onAction, canAct, canReview
           <div className="flex items-center gap-2 text-sm font-bold mb-1"><User size={14} /> {legalizacion.User?.nombre}</div>
           <p className="text-xs text-slate-500">{legalizacion.User?.zona}</p>
           <div className="mt-2 flex gap-2">
-            <StatusBadge status={legalizacion.estado} />
+            <StatusBadge status={legalizacion.estado} flujo />
             <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${extra.tipo === 'local' ? 'bg-blue-100 text-blue-700' : 'bg-amber-100 text-amber-700'}`}>
               {extra.tipo === 'local' ? 'Local' : 'Viaje'}
             </span>
           </div>
+          <MensajeRevisor obs={legalizacion.ultima_observacion} estado={legalizacion.estado} />
         </div>
 
         <div className="flex gap-2">
@@ -423,19 +469,16 @@ function LegalizacionReview({ legalizacion, onClose, onAction, canAct, canReview
         <div>
           <div className="flex items-center justify-between mb-2">
             <p className="text-xs font-bold">Gastos ({expenses.length})</p>
-            {canReview && (
-              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${pendingCount === 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
-                {pendingCount === 0 ? 'Todas las facturas validadas' : `${pendingCount} sin validar`}
-              </span>
-            )}
+            <span className="text-[10px] font-bold text-slate-500 text-right">
+              {expenses.length - pendingCount}/{expenses.length} revisadas · {expenses.length - sinAprobar}/{expenses.length} aprobadas
+            </span>
           </div>
           <div className="space-y-2 max-h-[40vh] overflow-auto">
             {expenses.map(exp => (
-              <div key={exp.id} className={`border rounded-xl p-3 ${exp.validado ? 'border-emerald-200 bg-emerald-50/40' : 'border-slate-200'}`}>
+              <div key={exp.id} className={`border rounded-xl p-3 ${exp.validado && exp.aprobado ? 'border-emerald-300 bg-emerald-50/60' : 'border-slate-200'}`}>
                 <div className="flex justify-between mb-1">
                   <p className="text-xs font-bold capitalize flex items-center gap-1">
                     {exp.categoria}
-                    {exp.validado && <CheckCircle size={12} className="text-emerald-500" />}
                   </p>
                   <p className="text-sm font-extrabold text-colsein-600">{fmt(parseFloat(exp.valor || 0))}</p>
                 </div>
@@ -443,18 +486,31 @@ function LegalizacionReview({ legalizacion, onClose, onAction, canAct, canReview
                 {exp.nit_establecimiento && <p className="text-[10px] text-slate-400">NIT: {exp.nit_establecimiento}</p>}
                 {exp.numero_factura && <p className="text-[10px] text-slate-400">Factura: {exp.numero_factura}</p>}
                 {exp.observaciones && <p className="text-[10px] text-amber-700 mt-0.5">Obs.: {exp.observaciones}</p>}
+                <div className="mt-1.5"><VistosBuenos validado={exp.validado} aprobado={exp.aprobado} /></div>
                 <div className="mt-2 flex items-end justify-between gap-2">
                   {exp.imagen_url
                     ? <ImageThumb src={exp.imagen_url} alt={exp.categoria} />
                     : <span className="text-[10px] text-red-500">Sin soporte adjunto</span>}
-                  {canReview && (
-                    <button onClick={() => toggleValidado(exp)} disabled={validating === exp.id}
-                      className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[10px] font-bold flex items-center gap-1 border transition-colors disabled:opacity-50 ${exp.validado
-                        ? 'bg-emerald-500 border-emerald-500 text-white hover:bg-emerald-600'
-                        : 'bg-white border-slate-300 text-slate-600 hover:bg-emerald-50 hover:border-emerald-300'}`}>
-                      <Check size={12} /> {exp.validado ? 'Validada' : 'Validar'}
-                    </button>
-                  )}
+                  <div className="flex flex-col gap-1 shrink-0">
+                    {/* Asistente de gerencia: marca la factura como bien registrada */}
+                    {canReview && (
+                      <button onClick={() => toggleValidado(exp)} disabled={validating === exp.id}
+                        className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold flex items-center gap-1 border transition-colors disabled:opacity-50 ${exp.validado
+                          ? 'bg-emerald-500 border-emerald-500 text-white hover:bg-emerald-600'
+                          : 'bg-white border-slate-300 text-slate-600 hover:bg-emerald-50 hover:border-emerald-300'}`}>
+                        <Check size={12} /> {exp.validado ? 'Revisado' : 'Marcar revisado'}
+                      </button>
+                    )}
+                    {/* Gerente que aprueba: visto bueno de la factura */}
+                    {canAct && (
+                      <button onClick={() => toggleAprobado(exp)} disabled={approving === exp.id}
+                        className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold flex items-center gap-1 border transition-colors disabled:opacity-50 ${exp.aprobado
+                          ? 'bg-emerald-500 border-emerald-500 text-white hover:bg-emerald-600'
+                          : 'bg-white border-slate-300 text-slate-600 hover:bg-emerald-50 hover:border-emerald-300'}`}>
+                        <CheckCircle size={12} /> {exp.aprobado ? 'Aprobado' : 'Aprobar factura'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             ))}
@@ -472,11 +528,19 @@ function LegalizacionReview({ legalizacion, onClose, onAction, canAct, canReview
         {/* La aprobación final solo se muestra a quien puede darla; si el usuario
             es revisor (asistente de gerencia) se ocultan los botones de aprobar. */}
         {(canAct || !canReview) && (
-          <ApprovalActions
-            disabled={!canAct}
-            onApprove={(c) => onAction('aprobar', c)}
-            onReject={(c) => onAction('rechazar', c)}
-          />
+          <>
+            {canAct && (
+              <p className="text-[10px] text-slate-500">
+                Al <strong>aprobar la legalización</strong>, todas sus facturas quedan marcadas como <strong>Aprobado</strong>. Si algo está mal, usa <strong>Pedir cambios</strong>: el colaborador verá tu mensaje, podrá corregir y te la reenviará.
+              </p>
+            )}
+            <ApprovalActions
+              devolver
+              disabled={!canAct}
+              onApprove={(c) => onAction('aprobar', c)}
+              onReject={(c) => onAction('rechazar', c)}
+            />
+          </>
         )}
       </div>
     </Modal>
@@ -514,58 +578,26 @@ export default function AprobacionesPage() {
   const [loading, setLoading] = useState(false);
   const [reviewing, setReviewing] = useState(null);
 
-  const esAutorizador = ['gerente_ventas', 'gerente_aveva', 'gerente_general', 'presidente'].includes(user?.rol);
+  // Solo el gerente de ventas (comercial), el gerente AVEVA y el presidente
+  // aprueban y autorizan, y solo a quienes tienen bajo su mando en el organigrama.
+  const esAutorizador = ['gerente_ventas', 'gerente_aveva', 'presidente'].includes(user?.rol);
 
-  const APROBADORES = ['lider_regional', 'gerente_ventas', 'gerente_aveva', 'gerente_general', 'presidente'];
-  const GERENTES = ['gerente_ventas', 'gerente_general', 'gerente_aveva'];
-  // Roles que REVISAN legalizaciones (validan facturas y marcan `revisado`):
-  // réplica de REVISORES del backend (roles.js) + presidente (superusuario).
-  const REVISORES = ['asistente_gerencia', ...GERENTES, 'control_interno', 'presidente'];
-
-  // Réplica de la regla de jerarquía del backend (roles.js → puedeAprobar)
-  const puedeAprobar = (rol, emisor) => {
-    if (emisor === 'presidente') return false;
-    if (GERENTES.includes(emisor)) return rol === 'presidente';
-    if (emisor === 'administrador') return ['gerente_general', 'presidente'].includes(rol);
-    if (emisor === 'desarrollador_aveva') return ['gerente_aveva', 'presidente'].includes(rol);
-    if (rol === 'gerente_aveva') return false; // el gerente AVEVA solo aprueba a su línea
-    return APROBADORES.includes(rol);
-  };
-
+  // El servidor marca en cada fila lo que ESTE usuario puede hacer con ella
+  // (puede_aprobar / puede_revisar), según su rol y el organigrama.
   const canApproveItem = (item) => {
-    const rol = user?.rol;
-    // Administrador, control interno y contabilidad: solo lectura/auditoría, no aprueban
-    if (!APROBADORES.includes(rol)) return false;
-
-    // Nadie aprueba sus propias solicitudes
-    const emisorId = item.user_id ?? item.User?.id;
-    if (emisorId === user?.id) return false;
-
-    if (!puedeAprobar(rol, item.User?.rol)) return false;
-
-    if (tab === 'legalizaciones') return ['enviado', 'revisado'].includes(item.estado);
-    if (tab === 'kilometrajes') {
-      if (rol === 'lider_regional') return item.estado === 'enviado';
-      return ['enviado', 'revisado'].includes(item.estado);
-    }
-    return item.estado === 'enviado'; // anticipos
-  };
-
-  // ¿Puede el usuario REVISAR esta legalización (validar facturas, marcar `revisado`)?
-  const canReviewItem = (item) => {
-    if (tab !== 'legalizaciones') return false;
-    if (!REVISORES.includes(user?.rol)) return false;
-    const emisorId = item.user_id ?? item.User?.id;
-    if (emisorId === user?.id) return false; // nadie revisa lo suyo
+    if (!item.puede_aprobar) return false;
+    if (tab === 'anticipos') return item.estado === 'enviado';
     return ['enviado', 'revisado'].includes(item.estado);
   };
 
-  // ¿Puede el usuario decidir una solicitud de autorización (taxi / gasto especial / modificación)?
-  const canDecideAutorizacion = (sol) => {
-    if (!esAutorizador) return false;
-    if (sol.user_id === user?.id) return false; // nadie se autoriza a sí mismo
-    return puedeAprobar(user?.rol, sol.User?.rol);
+  // ¿Puede REVISAR (validar facturas, marcar `revisado` o devolver)?
+  const canReviewItem = (item) => {
+    if (!['legalizaciones', 'kilometrajes'].includes(tab)) return false;
+    return !!item.puede_revisar && ['enviado', 'revisado'].includes(item.estado);
   };
+
+  // Solicitudes de autorización (taxi / gasto especial / modificación)
+  const canDecideAutorizacion = (sol) => esAutorizador && !!sol.puede_decidir && sol.user_id !== user?.id;
 
   const load = async () => {
     setLoading(true);
@@ -603,7 +635,8 @@ export default function AprobacionesPage() {
   const handleReviewAction = async (action, comentarios) => {
     if (!reviewing) return;
     try {
-      await legalizationAPI.review(reviewing.data.id, action, comentarios);
+      if (reviewing.type === 'kilometraje') await kmAPI.reviewReport(reviewing.data.id, action, comentarios);
+      else await legalizationAPI.review(reviewing.data.id, action, comentarios);
       setReviewing(null);
       await load();
     } catch (err) {
@@ -683,7 +716,7 @@ export default function AprobacionesPage() {
                         <p className="text-[10px] text-slate-400">{leg.expenses?.length || 0} gasto(s) · {dateStr(leg.created_at)}</p>
                       </div>
                       <div className="text-right">
-                        <StatusBadge status={leg.estado} />
+                        <StatusBadge status={leg.estado} flujo />
                         <p className="text-sm font-extrabold text-colsein-600 mt-1">{fmt(parseFloat(leg.gasto_real_total || 0))}</p>
                         <p className="text-[10px] text-slate-400 flex items-center gap-1 justify-end mt-0.5"><Eye size={10} /> Revisar</p>
                       </div>
@@ -706,7 +739,7 @@ export default function AprobacionesPage() {
                       <p className="text-[10px] text-slate-400">{report.entries?.length || 0} registros · {parseFloat(report.total_km || 0)} km</p>
                     </div>
                     <div className="text-right">
-                      <StatusBadge status={report.estado} />
+                      <StatusBadge status={report.estado} flujo />
                       <p className="text-sm font-extrabold text-colsein-600 mt-1">{fmt(parseFloat(report.valor_total || 0))}</p>
                       <p className="text-[10px] text-slate-400 flex items-center gap-1 justify-end mt-0.5"><Eye size={10} /> Revisar</p>
                     </div>
@@ -777,7 +810,8 @@ export default function AprobacionesPage() {
       </div>
 
       {reviewing?.type === 'kilometraje' && (
-        <KilometrajeReview report={reviewing.data} onClose={() => setReviewing(null)} onAction={handleAction} canAct={canApproveItem(reviewing.data)} />
+        <KilometrajeReview report={reviewing.data} onClose={() => setReviewing(null)} onAction={handleAction} canAct={canApproveItem(reviewing.data)}
+          canReview={canReviewItem(reviewing.data)} onReviewAction={handleReviewAction} />
       )}
       {reviewing?.type === 'anticipo' && (
         <AnticipoReview anticipo={reviewing.data} onClose={() => setReviewing(null)} onAction={handleAction} canAct={canApproveItem(reviewing.data)} />

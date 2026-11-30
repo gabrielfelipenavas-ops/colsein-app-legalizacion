@@ -176,4 +176,16 @@ async function notifyRoles(roles, payload) {
   }
 }
 
-module.exports = { notify, notifyRoles, sendCredentialsEmail };
+// Notifica a una lista concreta de usuarios (p. ej. los jefes del emisor
+// según el organigrama: services/equipo.destinatariosDe)
+async function notifyUsers(ids, payload) {
+  const unicos = [...new Set((ids || []).filter(Boolean))];
+  if (!unicos.length) return;
+  try {
+    await Promise.all(unicos.map(id => notify({ ...payload, user_id: id })));
+  } catch (err) {
+    console.error('[notifications] Error notificando usuarios:', err.message);
+  }
+}
+
+module.exports = { notify, notifyRoles, notifyUsers, sendCredentialsEmail };

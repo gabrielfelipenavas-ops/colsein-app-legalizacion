@@ -57,10 +57,12 @@ cd frontend && npm run build
 - Recibos de parqueadero necesitan: fecha, nombre, NIT, régimen, dirección, resolución facturación, valor
 
 ## Flujo de aprobaciones
-Vendedor envía → Líder Regional revisa → Gerente Ventas aprueba → Control Interno audita
+Vendedor envía → Líder Regional / Asistente de gerencia revisan → Gerente (ventas o AVEVA) aprueba → Control Interno audita
+- La APROBACIÓN FINAL (legalizaciones, kilometraje, anticipos, autorizaciones de taxi/modificación, visto bueno por factura) solo la dan `gerente_ventas` (gerente comercial), `gerente_aveva` y `presidente` (`APROBADORES` en roles.js), y SOLO a quienes están bajo su mando en el organigrama. El líder regional y el gerente general NO aprueban (el líder revisa a su equipo: está en `REVISORES`)
+- Organigrama (`users.jefe_id`, `services/equipo.js`, pantalla `/organigrama` para administrador, gerente general y presidente): cada usuario tiene un jefe directo; el equipo de alguien son todos los que tiene debajo (transitivo). Líder regional y gerentes de ventas/AVEVA (`CON_EQUIPO`) solo VEN lo de su equipo; el presidente (cima) aprueba a cualquiera. Sin jefe asignado se usa el de defecto (comercial → líder de su zona, con Bogotá+Santander y Antioquia+Eje Cafetero, o gerente de ventas; líder → gerente de ventas; desarrollador AVEVA → gerente AVEVA; demás → presidente). Las listas de pendientes traen `puede_aprobar` / `puede_revisar` por fila y el frontend usa esas marcas (no replica reglas). Avisos: `destinatariosDe(emisor)` + `notifyUsers`
+- Usuarios: PUT /api/users/:id valida ciclos al cambiar `jefe_id`; DELETE /api/users/:id elimina si no hay historial y, si lo hay, desactiva (conserva documentos) y sube a sus subordinados al jefe que tenía
 - Nadie aprueba sus propias solicitudes
 - Lo que envía un gerente (ventas, general o AVEVA) SOLO lo autoriza el presidente
-- Línea AVEVA independiente de gerencia general: desarrollador_aveva → gerente_aveva → presidente; el gerente AVEVA solo aprueba a sus desarrolladores de negocio
 - El presidente no requiere autorización: sus envíos quedan aprobados automáticamente
 - Legalizaciones enviadas quedan bloqueadas; para editarlas el usuario solicita autorización de modificación (tipo `modificacion` en authorization_requests) y un gerente/presidente la aprueba → la legalización vuelve a borrador
 - Al crear un usuario (o restablecer su contraseña) se le envían las credenciales por correo (requiere SMTP en .env); cada usuario cambia su contraseña desde el ícono de llave en la app (PUT /api/auth/password)
@@ -69,6 +71,16 @@ Vendedor envía → Líder Regional revisa → Gerente Ventas aprueba → Contro
 - PDF de legalización (`services/pdfGenerator.js`): página 1 en el formato oficial "Legalización de Gastos" (cabecera, matriz rubro × fecha con TARJETA CRÉDITO / GASTO PROGRAMADO / GASTO REAL, anticipo y saldos, observaciones, representación, detalle de transporte, firmas) + anexo factura por factura
 - Archivos subidos (fotos de facturas, soportes de kilometraje, firmas): multer los deja en UPLOAD_DIR y el middleware `upload.js` los normaliza (HEIC/PNG/WEBP → JPG, máx. 2000 px, orientación EXIF) y guarda una copia permanente en la tabla `archivos` (`services/archivos.js`). El disco de Railway se borra en cada despliegue, así que PDF/Excel/ZIP y la ruta estática `/uploads` restauran desde la BD lo que falte en disco (`archivos.asegurar(url)`). Si el servicio tiene un volumen de Railway (`RAILWAY_VOLUME_MOUNT_PATH`), `index.js` fija `UPLOAD_DIR=<mount>/uploads` automáticamente. Las rutas usan siempre `req.file.url` (`/uploads/YYYY-MM/uuid.jpg`), nunca `req.file.filename` solo
 - Firma manuscrita: cada colaborador registra su firma (ícono de lápiz en la app: dibujada en canvas o imagen subida → POST /api/auth/firma, guardada en UPLOAD_DIR/firmas); se estampa en el PDF de la legalización (GET /api/reports/legalizacion/:id/pdf, generado con pdfkit) para no imprimir/firmar/escanear
+
+- Gastos bloqueados: un gasto atado a una legalización `enviado`/`revisado`/`aprobado` no se puede editar ni borrar (400); los gastos sueltos o de una legalización en `borrador`/`rechazado` sí. Al editar un gasto se reinician sus marcas (`validado`, `aprobado`). Reglas comunes en `services/flujo.js`
+- Devolver para corrección: "rechazar" en legalizaciones y kilometraje = devolver (`rechazado`) con mensaje obligatorio; el colaborador ve `ultima_observacion` (último comentario de revisor/gerente), corrige y reenvía; el gerente la recibe de nuevo hasta aprobarla
+- Doble visto bueno por factura: `validado` = "Revisado" (asistente, PUT /api/expenses/:id/validate) y `aprobado` = "Aprobado" (gerente con `puedeAprobar`, PUT /api/expenses/:id/approve). Al aprobar la legalización todas sus facturas quedan `aprobado`
+- Kilometraje con el mismo flujo: reporte enviado = bloqueado (no se agregan/editan/borran registros ni se confirman recorridos); revisión de la asistente (POST /api/kilometraje/reports/:id/review), aprobación/devolución del gerente, y solicitud de modificación (`authorization_requests` tipo `modificacion`, `ref_tipo: 'kilometraje'`)
+- Recorrido GPS: mientras está `en_curso` el celular envía su trazo (POST /api/trips/:id/track; GPS y, sin señal, wifi/red celular del navegador) y al Detener se calcula `km_gps` (`distance.kmDeTrazo`). El navegador deja de dar ubicación con la pantalla bloqueada: se usa Wake Lock y se avisa al usuario
+- Clientes por nombre o NIT: GET /api/clients?search= busca en ambos (NIT sin puntos ni dígito de verificación); POST /api/clients no duplica por NIT y responde `nuevo: true|false` (`components/ClientePicker.jsx`)
+- Soportes en PDF: se incrustan (pdf-lib) dentro del PDF de la legalización (`generateLegalizationPdfBuffer`)
+
+- Inicio de sesión: el correo se compara en minúsculas y sin espacios, y se guarda así al crear/editar usuarios
 
 ## API principal
 - POST /api/auth/login — { email, password } → { token, user }
