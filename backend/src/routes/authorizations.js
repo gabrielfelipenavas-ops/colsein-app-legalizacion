@@ -1,8 +1,9 @@
 const router = require('express').Router();
 const db = require('../models');
 const { auth, requireRole } = require('../middleware/auth');
-const { notify, notifyRoles } = require('../services/notifications');
-const { ROLES, GERENTES, AUTORIZADORES_ESPECIALES, puedeAprobar } = require('../roles');
+const { notify, notifyUsers } = require('../services/notifications');
+const { idsVisibles, enSuEquipo, destinatariosDe } = require('../services/equipo');
+const { ROLES, AUTORIZADORES_ESPECIALES, puedeAprobar } = require('../roles');
 
 const TIPOS = ['taxi', 'gasto_especial', 'modificacion'];
 
@@ -26,7 +27,12 @@ async function desbloquearLegalizacion(solicitud) {
 // GET /api/authorizations — mías (o pendientes si soy autorizador)
 router.get('/', auth, async (req, res) => {
   try {
-    const where = AUTORIZADORES_ESPECIALES.includes(req.user.rol) ? {} : { user_id: req.user.id };
+    let where = { user_id: req.user.id };
+    if (AUTORIZADORES_ESPECIALES.includes(req.user.rol)) {
+      // Los autorizadores ven las de su equipo (el presidente, todas)
+      const ids = await idsVisibles(req.user);
+      where = ids ? { user_id: ids } : {};
+    }
     const list = await db.AuthRequest.findAll({
       where,
       include: [{ model: db.User, attributes: ['id', 'nombre', 'zona', 'rol'] }],
@@ -51,8 +57,10 @@ router.get('/pending', auth, requireRole(...AUTORIZADORES_ESPECIALES), async (re
     // Cada autorizador solo ve las solicitudes que la jerarquía le permite
     // decidir (gerentes → solo presidente; línea AVEVA → su gerente AVEVA),
     // y nadie ve las suyas propias como pendientes por autorizar.
-    list = list.filter((s) => s.user_id !== req.user.id && puedeAprobar(req.user.rol, s.User?.rol));
-    res.json(list);
+    // ... y solo de quienes están bajo su mando en el organigrama.
+    const ids = await idsVisibles(req.user);
+    list = list.filter((s) => s.user_id !== req.user.id && puedeAprobar(req.user.rol, s.User?.rol) && (ids === null || ids.includes(s.user_id)));
+    res.json(list.map((s) => ({ ...s.toJSON(), puede_decidir: true })));
   } catch (err) {
     res.status(500).json({ error: 'Error' });
   }
@@ -110,21 +118,16 @@ router.post('/', auth, async (req, res) => {
       return res.status(201).json(solicitud);
     }
 
-    // Las solicitudes de un gerente SOLO las autoriza el presidente; las de un
-    // desarrollador AVEVA las decide su gerente AVEVA.
-    const destinatarios = req.user.rol === ROLES.DESARROLLADOR_AVEVA
-      ? [ROLES.GERENTE_AVEVA]
-      : GERENTES.includes(req.user.rol)
-        ? [ROLES.PRESIDENTE]
-        : [ROLES.GERENTE_VENTAS, ROLES.GERENTE_GENERAL, ROLES.PRESIDENTE];
+    // Se avisa a quien la autoriza según el organigrama (su gerente; si la
+    // pide un gerente, el presidente).
     const montoFmt = parseFloat(solicitud.monto || 0).toLocaleString('es-CO');
-    notifyRoles(destinatarios, {
+    destinatariosDe(req.user).then((ids) => notifyUsers(ids, {
       tipo: 'info',
       titulo: tipoFinal === 'modificacion' ? `Solicitud de modificación de ${MODIFICABLES[ref_tipo]?.nombre || 'legalización'}` : 'Nueva solicitud de autorización',
       mensaje: `${req.user.nombre} solicita ${tipoFinal === 'modificacion' ? `permiso para modificar un ${MODIFICABLES[ref_tipo]?.nombre || 'documento'} ya enviado` : 'autorización'}: ${solicitud.concepto}${montoFmt !== '0' ? ` (COP $${montoFmt})` : ''}.`,
       ref_tipo: null,
       ref_id: solicitud.id,
-    }).catch(() => {});
+    })).catch(() => {});
 
     res.status(201).json(solicitud);
   } catch (err) {
@@ -152,6 +155,10 @@ router.post('/:id/decide', auth, requireRole(...AUTORIZADORES_ESPECIALES), async
     // desarrollador AVEVA, su gerente AVEVA (o el presidente).
     if (!puedeAprobar(req.user.rol, solicitud.User?.rol)) {
       return res.status(403).json({ error: 'Esta solicitud debe autorizarla un nivel superior de la jerarquía' });
+    }
+    // Solo se autoriza a quien está bajo su mando en el organigrama
+    if (!(await enSuEquipo(req.user, solicitud.user_id))) {
+      return res.status(403).json({ error: 'Este colaborador no está bajo tu mando en el organigrama: solo puedes ver, revisar y aprobar lo de tu equipo.' });
     }
 
     const { action, comentarios } = req.body;

@@ -3,11 +3,11 @@ const { body, param, query } = require('express-validator');
 const db = require('../models');
 const { auth, requireRole } = require('../middleware/auth');
 const upload = require('../middleware/upload');
-const { notify, notifyRoles } = require('../services/notifications');
-const { ROLES, GERENTES, VISORES, APROBADORES, REVISORES, puedeAprobar, aprobadoresDe } = require('../roles');
+const { notify, notifyRoles, notifyUsers } = require('../services/notifications');
+const { ROLES, VISORES, CON_EQUIPO, APROBADORES, REVISORES, puedeAprobar } = require('../roles');
 const { syncTaxiExpense, removeTaxiExpense, recalculateKmReport } = require('../services/taxiExpenses');
 const { estaBloqueado, conObservaciones } = require('../services/flujo');
-const { idsVisibles, puedeVerDe, enSuEquipo } = require('../services/equipo');
+const { idsVisibles, puedeVerDe, enSuEquipo, permisosDe, destinatariosDe } = require('../services/equipo');
 
 const MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 const periodoDe = (r) => `${MESES[r.periodo_mes - 1]} ${r.periodo_anio}`;
@@ -270,25 +270,19 @@ router.post('/reports/:id/submit', auth, async (req, res) => {
     // Al reenviar tras una devolución, la revisión empieza de nuevo
     await report.update({ estado: 'enviado', fecha_envio: new Date(), revisado_por: null, fecha_revision: null, aprobado_por: null, fecha_aprobacion: null });
 
-    // Destinatarios según jerarquía: gerentes → presidente; desarrollador AVEVA →
-    // gerente AVEVA; admin → gerencia general/presidencia; el flujo normal pasa
-    // primero por el líder regional además de las gerencias.
-    const sinLider = [ROLES.ADMIN, ROLES.DESARROLLADOR_AVEVA, ...GERENTES].includes(req.user.rol);
-    // La asistente de gerencia revisa todos los reportes (como las legalizaciones)
-    const destinatarios = sinLider
-      ? [...aprobadoresDe(req.user.rol), ROLES.ASISTENTE_GERENCIA]
-      : [ROLES.LIDER, ...aprobadoresDe(req.user.rol), ROLES.ASISTENTE_GERENCIA];
-
     const periodo = periodoDe(report);
     const total = parseFloat(report.valor_total || 0).toLocaleString('es-CO');
-    notifyRoles(destinatarios, {
-      emisor: req.user, // de los líderes regionales, solo se avisa al de su equipo
+    const aviso = {
       tipo: 'enviado',
       titulo: reenvio ? 'Kilometraje corregido, pendiente de revisión' : 'Nuevo reporte de kilometraje pendiente',
       mensaje: `${req.user.nombre} ${reenvio ? 'corrigió y reenvió' : 'envió'} el Reporte de Kilometraje de ${periodo} por COP $${total}.`,
       ref_tipo: 'kilometraje',
       ref_id: report.id,
-    }).catch(() => {});
+    };
+    // A sus jefes según el organigrama (líder que revisa y gerente que aprueba)
+    // y a la asistente de gerencia, que revisa todos los reportes.
+    destinatariosDe(req.user, { lideres: true }).then((ids) => notifyUsers(ids, aviso)).catch(() => {});
+    notifyRoles([ROLES.ASISTENTE_GERENCIA], aviso).catch(() => {});
 
     res.json(report);
   } catch (err) {
@@ -309,6 +303,10 @@ router.post('/reports/:id/review', auth, requireRole(...REVISORES), async (req, 
     }
     if (report.user_id === req.user.id) {
       return res.status(403).json({ error: 'No puedes revisar tu propio reporte de kilometraje' });
+    }
+    // Líder regional y gerentes solo revisan lo de su equipo
+    if (!(await enSuEquipo(req.user, report.user_id))) {
+      return res.status(403).json({ error: 'Este colaborador no está bajo tu mando en el organigrama: solo puedes ver, revisar y aprobar lo de tu equipo.' });
     }
     const { action, comentarios } = req.body;
     if (!['revisar', 'rechazar'].includes(action)) {
@@ -340,13 +338,13 @@ router.post('/reports/:id/review', auth, requireRole(...REVISORES), async (req, 
       comentarios,
     }).catch(() => {});
     if (action === 'revisar') {
-      notifyRoles(aprobadoresDe(report.User?.rol), {
+      destinatariosDe({ id: report.user_id, rol: report.User?.rol }).then((ids) => notifyUsers(ids.filter((id) => id !== req.user.id), {
         tipo: 'info',
         titulo: 'Kilometraje revisado, listo para aprobar',
         mensaje: `El Reporte de Kilometraje de ${periodo} de ${report.User?.nombre || 'un usuario'} fue revisado por ${req.user.nombre} y espera aprobación final.`,
         ref_tipo: 'kilometraje',
         ref_id: report.id,
-      }).catch(() => {});
+      })).catch(() => {});
     }
     res.json(report);
   } catch (err) {
@@ -371,9 +369,9 @@ router.post('/reports/:id/approve', auth, requireRole(...APROBADORES), async (re
     if (!puedeAprobar(req.user.rol, report.User?.rol)) {
       return res.status(403).json({ error: 'Este reporte debe ser autorizado por un nivel superior (gerencia / presidencia)' });
     }
-    // El líder regional solo aprueba lo de su equipo
+    // Solo se aprueba a quien está bajo su mando en el organigrama
     if (!(await enSuEquipo(req.user, report.user_id))) {
-      return res.status(403).json({ error: 'Esta solicitud no es de tu equipo: solo puedes ver y aprobar lo de los colaboradores de tus zonas.' });
+      return res.status(403).json({ error: 'Este colaborador no está bajo tu mando en el organigrama: solo puedes ver, revisar y aprobar lo de tu equipo.' });
     }
 
     if (!['enviado', 'revisado'].includes(report.estado)) {
@@ -388,15 +386,11 @@ router.post('/reports/:id/approve', auth, requireRole(...APROBADORES), async (re
       return res.status(400).json({ error: 'Para devolver el reporte debes escribir qué debe corregir el colaborador' });
     }
 
-    const nuevoEstado = action === 'aprobar'
-      ? (req.user.rol === 'lider_regional' ? 'revisado' : 'aprobado')
-      : 'rechazado';
+    // (El líder regional ya no pasa por aquí: revisa con /review)
+    const nuevoEstado = action === 'aprobar' ? 'aprobado' : 'rechazado';
 
     const updateData = { estado: nuevoEstado };
-    if (req.user.rol === 'lider_regional') {
-      updateData.revisado_por = req.user.id;
-      updateData.fecha_revision = new Date();
-    } else {
+    if (action === 'aprobar') {
       updateData.aprobado_por = req.user.id;
       updateData.fecha_aprobacion = new Date();
     }
@@ -411,16 +405,7 @@ router.post('/reports/:id/approve', auth, requireRole(...APROBADORES), async (re
 
     const periodo = periodoDe(report);
 
-    if (req.user.rol === 'lider_regional' && action === 'aprobar') {
-      // Forward to gerente_ventas / admin for final approval
-      notifyRoles(['gerente_ventas', 'gerente_general'], {
-        tipo: 'enviado',
-        titulo: 'Kilometraje revisado, pendiente de aprobación final',
-        mensaje: `${req.user.nombre} revisó el Reporte de Kilometraje de ${periodo}. Pendiente de aprobación final.`,
-        ref_tipo: 'kilometraje',
-        ref_id: report.id,
-      }).catch(() => {});
-    } else {
+    {
       // Notify the original user
       notify({
         user_id: report.user_id,
@@ -445,13 +430,12 @@ router.post('/reports/:id/approve', auth, requireRole(...APROBADORES), async (re
 // GET /api/kilometraje/pending — for leaders/managers: reports pending approval
 router.get('/pending', auth, requireRole(...VISORES), async (req, res) => {
   try {
-    let estado;
-    if (req.user.rol === 'lider_regional') estado = 'enviado';
-    else if (['gerente_ventas', 'gerente_aveva'].includes(req.user.rol)) estado = ['enviado', 'revisado'];
-    else estado = ['enviado', 'revisado', 'aprobado', 'rechazado']; // gerente_general, presidente, control_interno, contabilidad: ven todo
+    const estado = CON_EQUIPO.includes(req.user.rol)
+      ? ['enviado', 'revisado']
+      : ['enviado', 'revisado', 'aprobado', 'rechazado']; // dirección/auditoría ven todo
 
     const wherePend = { estado };
-    // El líder regional solo ve lo de su equipo (sus zonas)
+    // Líder regional y gerentes de ventas / AVEVA solo ven lo de su equipo (organigrama)
     const idsEquipo = await idsVisibles(req.user);
     if (idsEquipo) wherePend.user_id = idsEquipo;
 
@@ -464,12 +448,10 @@ router.get('/pending', auth, requireRole(...VISORES), async (req, res) => {
       order: [['created_at', 'DESC']],
     });
 
-    // Los aprobadores de primer nivel (líder / gerente de ventas / gerente AVEVA)
-    // solo ven los reportes que la jerarquía les permite aprobar.
-    if ([ROLES.LIDER, ROLES.GERENTE_VENTAS, ROLES.GERENTE_AVEVA].includes(req.user.rol)) {
-      reports = reports.filter((r) => puedeAprobar(req.user.rol, r.User?.rol));
-    }
-    res.json(await conObservaciones('kilometraje', reports));
+    // Cada fila indica qué puede hacer ESTE usuario con ella
+    const permisos = await permisosDe(req.user);
+    const filas = await conObservaciones('kilometraje', reports);
+    res.json(filas.map((r) => ({ ...r, ...permisos(r.user_id, r.User?.rol) })));
   } catch (err) {
     res.status(500).json({ error: 'Error' });
   }

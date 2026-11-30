@@ -193,6 +193,9 @@ export const userAPI = {
   list: () => api.get('/users'),
   create: (data) => api.post('/users', data),
   update: (id, data) => api.put(`/users/${id}`, data),
+  // Organigrama: poner a un usuario debajo de otro (jefe_id null = sin jefe)
+  setJefe: (id, jefe_id) => api.put(`/users/${id}`, { jefe_id }),
+  remove: (id) => api.delete(`/users/${id}`),
 };
 
 export default api;

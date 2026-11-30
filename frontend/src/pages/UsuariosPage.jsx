@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
-import { UserPlus, X, Eye, EyeOff, Shield, Search, Pencil, Power } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { UserPlus, X, Eye, EyeOff, Shield, Search, Pencil, Power, Network } from 'lucide-react';
 import { userAPI } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 
-const ROLES = [
+export const ROLES = [
   { value: 'comercial', label: 'Comercial', color: 'bg-blue-100 text-blue-700' },
   { value: 'lider_regional', label: 'Líder Regional', color: 'bg-violet-100 text-violet-700' },
   { value: 'gerente_ventas', label: 'Gerente Ventas (Comercial)', color: 'bg-amber-100 text-amber-700' },
@@ -17,11 +18,11 @@ const ROLES = [
   { value: 'presidente', label: 'Presidente', color: 'bg-slate-800 text-white' },
 ];
 
-const ZONAS = ['Eje Cafetero', 'Antioquia', 'Bogotá', 'Valle', 'Costa', 'Santander', 'Nacional'];
+export const ZONAS = ['Eje Cafetero', 'Antioquia', 'Bogotá', 'Valle', 'Costa', 'Santander', 'Nacional'];
 
 const emptyForm = {
   nombre: '', cedula: '', email: '', password: '', rol: 'comercial',
-  zona: '', vehiculo_tipo: 'CARRO', placa: '', telefono: '', lider_regional_id: '',
+  zona: '', vehiculo_tipo: 'CARRO', placa: '', telefono: '', jefe_id: '',
 };
 
 export default function UsuariosPage() {
@@ -49,7 +50,8 @@ export default function UsuariosPage() {
 
   useEffect(() => { load(); }, []);
 
-  const lideres = users.filter(u => u.rol === 'lider_regional' && u.activo);
+  // Posibles jefes directos: cualquier usuario activo (menos él mismo)
+  const posiblesJefes = users.filter(u => u.activo && u.id !== editingId);
 
   const filtered = users.filter(u =>
     u.nombre.toLowerCase().includes(search.toLowerCase()) ||
@@ -71,7 +73,7 @@ export default function UsuariosPage() {
       nombre: u.nombre, cedula: u.cedula, email: u.email, password: '',
       rol: u.rol, zona: u.zona || '', vehiculo_tipo: u.vehiculo_tipo || 'CARRO',
       placa: u.placa || '', telefono: u.telefono || '',
-      lider_regional_id: u.lider_regional_id || '',
+      jefe_id: u.jefe_id || u.lider_regional_id || '',
     });
     setError('');
     setShowPass(false);
@@ -92,7 +94,7 @@ export default function UsuariosPage() {
     try {
       const payload = { ...form };
       if (!payload.password) delete payload.password;
-      if (!payload.lider_regional_id) payload.lider_regional_id = null;
+      payload.jefe_id = payload.jefe_id || null;
 
       const { data } = editingId
         ? await userAPI.update(editingId, payload)
@@ -146,6 +148,11 @@ export default function UsuariosPage() {
           <UserPlus size={14} /> Nuevo
         </button>
       </div>
+
+      <Link to="/organigrama" className="mb-4 flex items-center justify-between gap-2 px-3.5 py-3 rounded-xl bg-violet-50 border border-violet-200 text-violet-700 hover:bg-violet-100 transition-colors">
+        <span className="flex items-center gap-2 text-xs font-bold"><Network size={16} /> Organigrama: quién va debajo de quién</span>
+        <span className="text-[11px] font-semibold">Abrir →</span>
+      </Link>
 
       {/* Search */}
       <div className="relative mb-4">
@@ -262,17 +269,15 @@ export default function UsuariosPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="label-field">Líder Regional</label>
-                  <select value={form.lider_regional_id} onChange={e => u('lider_regional_id', e.target.value ? parseInt(e.target.value) : '')} className="input-field">
+                  <label className="label-field">Jefe directo</label>
+                  <select value={form.jefe_id} onChange={e => u('jefe_id', e.target.value ? parseInt(e.target.value) : '')} className="input-field">
                     <option value="">Sin asignar</option>
-                    {lideres.map(l => <option key={l.id} value={l.id}>{l.nombre}</option>)}
+                    {posiblesJefes.map(l => <option key={l.id} value={l.id}>{l.nombre} — {rolInfo(l.rol).label}</option>)}
                   </select>
                 </div>
               </div>
               <p className="text-[10px] text-slate-500 -mt-1 leading-relaxed">
-                {form.rol === 'lider_regional'
-                  ? <>Este líder verá y aprobará solo lo de los comerciales de <strong>su zona</strong> (Bogotá incluye Santander; Antioquia incluye Eje Cafetero) y de quienes lo tengan asignado como líder. Verifica que su <strong>zona</strong> sea la correcta.</>
-                  : <>El líder regional solo ve lo de su equipo. Si no eliges líder, se toma por la <strong>zona</strong>: Bogotá y Santander → líder de Bogotá; Antioquia y Eje Cafetero → líder de Antioquia.</>}
+                El <strong>jefe directo</strong> define el organigrama: cada jefe ve lo de su equipo, y solo el gerente de ventas, el gerente AVEVA y el presidente aprueban a quienes tienen debajo. También puedes ajustarlo en la pantalla <strong>Organigrama</strong>.
               </p>
 
               {(form.rol === 'comercial' || form.rol === 'lider_regional') && (

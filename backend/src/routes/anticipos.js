@@ -2,9 +2,9 @@ const router = require('express').Router();
 const { body } = require('express-validator');
 const db = require('../models');
 const { auth, requireRole } = require('../middleware/auth');
-const { notify, notifyRoles } = require('../services/notifications');
-const { idsVisibles, puedeVerDe, enSuEquipo } = require('../services/equipo');
-const { ROLES, GERENTES, VISORES, APROBADORES, puedeAprobar, aprobadoresDe } = require('../roles');
+const { notify, notifyUsers } = require('../services/notifications');
+const { idsVisibles, enSuEquipo, permisosDe, destinatariosDe } = require('../services/equipo');
+const { ROLES, VISORES, APROBADORES, puedeAprobar } = require('../roles');
 
 // GET /api/anticipos
 router.get('/', auth, async (req, res) => {
@@ -38,7 +38,7 @@ router.get('/pending', auth, requireRole(...VISORES), async (req, res) => {
       where.estado = 'enviado';
     }
 
-    // El líder regional solo ve lo de su equipo (sus zonas)
+    // Líder regional y gerentes de ventas / AVEVA solo ven lo de su equipo (organigrama)
     const idsEquipo = await idsVisibles(req.user);
     if (idsEquipo) where.user_id = idsEquipo;
 
@@ -48,12 +48,9 @@ router.get('/pending', auth, requireRole(...VISORES), async (req, res) => {
       order: [['created_at', 'DESC']],
     });
 
-    // Los aprobadores de primer nivel (líder / gerente de ventas / gerente AVEVA)
-    // solo ven los anticipos que la jerarquía les permite aprobar.
-    if ([ROLES.LIDER, ROLES.GERENTE_VENTAS, ROLES.GERENTE_AVEVA].includes(req.user.rol)) {
-      requests = requests.filter((r) => puedeAprobar(req.user.rol, r.User?.rol));
-    }
-    res.json(requests);
+    // Cada fila indica si ESTE usuario puede aprobarla (solo a su equipo)
+    const permisos = await permisosDe(req.user);
+    res.json(requests.map((r) => ({ ...r.toJSON(), ...permisos(r.user_id, r.User?.rol) })));
   } catch (err) {
     res.status(500).json({ error: 'Error' });
   }
@@ -120,13 +117,14 @@ router.post('/', auth, [
     });
 
     const total = parseFloat(anticipo_total).toLocaleString('es-CO');
-    notifyRoles(aprobadoresDe(req.user.rol), {
+    // Aviso a quien lo aprueba según el organigrama
+    destinatariosDe(req.user).then((ids) => notifyUsers(ids, {
       tipo: 'enviado',
       titulo: 'Nueva solicitud de anticipo pendiente',
       mensaje: `${req.user.nombre} solicitó anticipo ${consecutivo} a ${ciudad_destino} por COP $${total}.`,
       ref_tipo: 'anticipo',
       ref_id: request.id,
-    }).catch(() => {});
+    })).catch(() => {});
 
     res.status(201).json(request);
   } catch (err) {
@@ -154,9 +152,9 @@ router.post('/:id/approve', auth, requireRole(...APROBADORES), async (req, res) 
     if (!puedeAprobar(req.user.rol, request.User?.rol)) {
       return res.status(403).json({ error: 'Este anticipo debe ser autorizado por un nivel superior (gerencia / presidencia)' });
     }
-    // El líder regional solo aprueba lo de su equipo
+    // Solo se aprueba a quien está bajo su mando en el organigrama
     if (!(await enSuEquipo(req.user, request.user_id))) {
-      return res.status(403).json({ error: 'Esta solicitud no es de tu equipo: solo puedes ver y aprobar lo de los colaboradores de tus zonas.' });
+      return res.status(403).json({ error: 'Este colaborador no está bajo tu mando en el organigrama: solo puedes ver, revisar y aprobar lo de tu equipo.' });
     }
 
     const { action, comentarios } = req.body;

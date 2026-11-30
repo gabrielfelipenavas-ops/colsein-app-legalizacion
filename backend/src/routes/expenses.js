@@ -390,6 +390,10 @@ router.put('/:id/validate', auth, requireRole(...REVISORES, ROLES.CONTABILIDAD),
     if (expense.user_id === req.user.id) {
       return res.status(403).json({ error: 'No puedes revisar tus propias facturas' });
     }
+    // Líder regional y gerentes solo revisan facturas de su equipo
+    if (!(await enSuEquipo(req.user, expense.user_id))) {
+      return res.status(403).json({ error: 'Esta factura no es de tu equipo.' });
+    }
 
     const { validado, observaciones } = req.body;
     const updates = {};
@@ -424,7 +428,7 @@ router.put('/:id/approve', auth, requireRole(...APROBADORES), async (req, res) =
     if (!puedeAprobar(req.user.rol, expense.User?.rol)) {
       return res.status(403).json({ error: 'Esta factura debe aprobarla un nivel superior (gerencia / presidencia)' });
     }
-    // El líder regional solo aprueba facturas de su equipo
+    // Solo se aprueban facturas de quien está bajo su mando en el organigrama
     if (!(await enSuEquipo(req.user, expense.user_id))) {
       return res.status(403).json({ error: 'Esta factura no es de tu equipo.' });
     }

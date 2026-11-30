@@ -1,11 +1,11 @@
 const router = require('express').Router();
 const db = require('../models');
 const { auth, requireRole } = require('../middleware/auth');
-const { notify, notifyRoles } = require('../services/notifications');
-const { ROLES, GERENTES, VISORES, APROBADORES, REVISORES, puedeAprobar, aprobadoresDe } = require('../roles');
+const { notify, notifyRoles, notifyUsers } = require('../services/notifications');
+const { ROLES, VISORES, CON_EQUIPO, APROBADORES, REVISORES, puedeAprobar } = require('../roles');
 const { recalculateKmReportsForExpenses } = require('../services/taxiExpenses');
 const { estaBloqueado, conObservaciones } = require('../services/flujo');
-const { idsVisibles, puedeVerDe, enSuEquipo } = require('../services/equipo');
+const { idsVisibles, puedeVerDe, enSuEquipo, permisosDe, destinatariosDe } = require('../services/equipo');
 
 // GET /api/legalizations — list user's legalizations
 router.get('/', auth, async (req, res) => {
@@ -38,10 +38,9 @@ router.get('/', auth, async (req, res) => {
 router.get('/pending', auth, requireRole(...VISORES), async (req, res) => {
   try {
     const where = {};
-    if (req.user.rol === 'lider_regional') where.estado = 'enviado';
-    else if (['gerente_ventas', 'gerente_aveva'].includes(req.user.rol)) where.estado = ['enviado', 'revisado'];
+    if (CON_EQUIPO.includes(req.user.rol)) where.estado = ['enviado', 'revisado'];
     else where.estado = ['enviado', 'revisado', 'aprobado', 'rechazado']; // dirección/auditoría ven todo
-    // El líder regional solo ve lo de su equipo (sus zonas)
+    // Líder regional y gerentes de ventas / AVEVA solo ven lo de su equipo (organigrama)
     const idsEquipo = await idsVisibles(req.user);
     if (idsEquipo) where.user_id = idsEquipo;
 
@@ -55,13 +54,11 @@ router.get('/pending', auth, requireRole(...VISORES), async (req, res) => {
       order: [['created_at', 'DESC']],
     });
 
-    // Los aprobadores de primer nivel (líder / gerente de ventas / gerente AVEVA)
-    // solo ven lo que la jerarquía les permite aprobar: no lo de admin, gerentes
-    // ni presidente; la línea AVEVA solo la ve/aprueba su gerente AVEVA.
-    if ([ROLES.LIDER, ROLES.GERENTE_VENTAS, ROLES.GERENTE_AVEVA].includes(req.user.rol)) {
-      legalizations = legalizations.filter((l) => puedeAprobar(req.user.rol, l.User?.rol));
-    }
-    res.json(await conObservaciones('legalizacion', legalizations));
+    // Cada fila indica qué puede hacer ESTE usuario con ella (aprobar solo a
+    // quien está bajo su mando; revisar según su rol)
+    const permisos = await permisosDe(req.user);
+    const filas = await conObservaciones('legalizacion', legalizations);
+    res.json(filas.map((l) => ({ ...l, ...permisos(l.user_id, l.User?.rol) })));
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error' });
@@ -258,13 +255,17 @@ router.post('/:id/submit', auth, async (req, res) => {
     // Notificar a quien corresponde según la jerarquía (gerentes → presidente, etc.)
     // y a la asistente de gerencia, que revisa TODAS las legalizaciones enviadas.
     const total = parseFloat(leg.gasto_real_total || 0).toLocaleString('es-CO');
-    notifyRoles([...aprobadoresDe(leg.User?.rol), ROLES.ASISTENTE_GERENCIA], {
+    const aviso = {
       tipo: 'enviado',
       titulo: reenvio ? 'Legalización corregida, pendiente de revisión' : 'Nueva legalización pendiente de aprobación',
       mensaje: `${leg.User?.nombre || 'Un usuario'} ${reenvio ? 'corrigió y reenvió' : 'envió'} la Legalización #${leg.id} por COP $${total} con ${leg.expenses.length} gasto(s).`,
       ref_tipo: 'legalizacion',
       ref_id: leg.id,
-    }).catch(() => {});
+    };
+    // A sus jefes según el organigrama (líder que revisa y gerente que aprueba)
+    destinatariosDe({ id: leg.user_id, rol: leg.User?.rol }, { lideres: true })
+      .then((ids) => notifyUsers(ids, aviso)).catch(() => {});
+    notifyRoles([ROLES.ASISTENTE_GERENCIA], aviso).catch(() => {});
 
     res.json(leg);
   } catch (err) {
@@ -289,6 +290,10 @@ router.post('/:id/review', auth, requireRole(...REVISORES), async (req, res) => 
     // Nadie revisa sus propias solicitudes
     if (leg.user_id === req.user.id) {
       return res.status(403).json({ error: 'No puedes revisar tu propia legalización' });
+    }
+    // Líder regional y gerentes solo revisan lo de su equipo
+    if (!(await enSuEquipo(req.user, leg.user_id))) {
+      return res.status(403).json({ error: 'Este colaborador no está bajo tu mando en el organigrama: solo puedes ver, revisar y aprobar lo de tu equipo.' });
     }
 
     const { action, comentarios } = req.body;
@@ -330,13 +335,13 @@ router.post('/:id/review', auth, requireRole(...REVISORES), async (req, res) => 
     // Si quedó revisada, avisar a los aprobadores de que ya pueden dar la aprobación final
     if (action === 'revisar') {
       const total = parseFloat(leg.gasto_real_total || 0).toLocaleString('es-CO');
-      notifyRoles(aprobadoresDe(leg.User?.rol), {
+      destinatariosDe({ id: leg.user_id, rol: leg.User?.rol }).then((ids) => notifyUsers(ids.filter((id) => id !== req.user.id), {
         tipo: 'info',
         titulo: 'Legalización revisada, lista para aprobar',
         mensaje: `La Legalización #${leg.id} de ${leg.User?.nombre || 'un usuario'} (COP $${total}) fue revisada por ${req.user.nombre} y espera aprobación final.`,
         ref_tipo: 'legalizacion',
         ref_id: leg.id,
-      }).catch(() => {});
+      })).catch(() => {});
     }
 
     res.json({ ...leg.toJSON(), facturas_sin_validar: sinValidar });
@@ -365,9 +370,9 @@ router.post('/:id/approve', auth, requireRole(...APROBADORES), async (req, res) 
     if (!puedeAprobar(req.user.rol, leg.User?.rol)) {
       return res.status(403).json({ error: 'Esta legalización debe ser autorizada por un nivel superior (gerencia / presidencia)' });
     }
-    // El líder regional solo aprueba lo de su equipo
+    // Solo se aprueba a quien está bajo su mando en el organigrama
     if (!(await enSuEquipo(req.user, leg.user_id))) {
-      return res.status(403).json({ error: 'Esta solicitud no es de tu equipo: solo puedes ver y aprobar lo de los colaboradores de tus zonas.' });
+      return res.status(403).json({ error: 'Este colaborador no está bajo tu mando en el organigrama: solo puedes ver, revisar y aprobar lo de tu equipo.' });
     }
 
     const { action, comentarios } = req.body;

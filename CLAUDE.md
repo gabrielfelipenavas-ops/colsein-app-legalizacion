@@ -57,10 +57,12 @@ cd frontend && npm run build
 - Recibos de parqueadero necesitan: fecha, nombre, NIT, régimen, dirección, resolución facturación, valor
 
 ## Flujo de aprobaciones
-Vendedor envía → Líder Regional revisa → Gerente Ventas aprueba → Control Interno audita
+Vendedor envía → Líder Regional / Asistente de gerencia revisan → Gerente (ventas o AVEVA) aprueba → Control Interno audita
+- La APROBACIÓN FINAL (legalizaciones, kilometraje, anticipos, autorizaciones de taxi/modificación, visto bueno por factura) solo la dan `gerente_ventas` (gerente comercial), `gerente_aveva` y `presidente` (`APROBADORES` en roles.js), y SOLO a quienes están bajo su mando en el organigrama. El líder regional y el gerente general NO aprueban (el líder revisa a su equipo: está en `REVISORES`)
+- Organigrama (`users.jefe_id`, `services/equipo.js`, pantalla `/organigrama` para administrador, gerente general y presidente): cada usuario tiene un jefe directo; el equipo de alguien son todos los que tiene debajo (transitivo). Líder regional y gerentes de ventas/AVEVA (`CON_EQUIPO`) solo VEN lo de su equipo; el presidente (cima) aprueba a cualquiera. Sin jefe asignado se usa el de defecto (comercial → líder de su zona, con Bogotá+Santander y Antioquia+Eje Cafetero, o gerente de ventas; líder → gerente de ventas; desarrollador AVEVA → gerente AVEVA; demás → presidente). Las listas de pendientes traen `puede_aprobar` / `puede_revisar` por fila y el frontend usa esas marcas (no replica reglas). Avisos: `destinatariosDe(emisor)` + `notifyUsers`
+- Usuarios: PUT /api/users/:id valida ciclos al cambiar `jefe_id`; DELETE /api/users/:id elimina si no hay historial y, si lo hay, desactiva (conserva documentos) y sube a sus subordinados al jefe que tenía
 - Nadie aprueba sus propias solicitudes
 - Lo que envía un gerente (ventas, general o AVEVA) SOLO lo autoriza el presidente
-- Línea AVEVA independiente de gerencia general: desarrollador_aveva → gerente_aveva → presidente; el gerente AVEVA solo aprueba a sus desarrolladores de negocio
 - El presidente no requiere autorización: sus envíos quedan aprobados automáticamente
 - Legalizaciones enviadas quedan bloqueadas; para editarlas el usuario solicita autorización de modificación (tipo `modificacion` en authorization_requests) y un gerente/presidente la aprueba → la legalización vuelve a borrador
 - Al crear un usuario (o restablecer su contraseña) se le envían las credenciales por correo (requiere SMTP en .env); cada usuario cambia su contraseña desde el ícono de llave en la app (PUT /api/auth/password)
@@ -78,7 +80,6 @@ Vendedor envía → Líder Regional revisa → Gerente Ventas aprueba → Contro
 - Clientes por nombre o NIT: GET /api/clients?search= busca en ambos (NIT sin puntos ni dígito de verificación); POST /api/clients no duplica por NIT y responde `nuevo: true|false` (`components/ClientePicker.jsx`)
 - Soportes en PDF: se incrustan (pdf-lib) dentro del PDF de la legalización (`generateLegalizationPdfBuffer`)
 
-- Equipo del líder regional (`services/equipo.js`): el líder SOLO ve, descarga y aprueba lo suyo y lo de su equipo = comerciales de sus zonas (`GRUPOS_ZONA`: Bogotá+Santander, Antioquia+Eje Cafetero; comparación sin tildes) + usuarios con `lider_regional_id` = él (la asignación explícita manda sobre la zona). Aplica a listas y pendientes de legalizaciones/kilometraje/anticipos, GET por id, descargas de `reports.js`, aprobaciones, lista de usuarios y avisos (`notifyRoles` con `emisor`). Los demás VISORES no tienen esta restricción
 - Inicio de sesión: el correo se compara en minúsculas y sin espacios, y se guarda así al crear/editar usuarios
 
 ## API principal

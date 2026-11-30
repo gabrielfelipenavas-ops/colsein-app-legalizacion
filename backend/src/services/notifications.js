@@ -163,25 +163,29 @@ async function sendCredentialsEmail({ nombre, email, password, esNuevo = true })
   }
 }
 
-// payload.emisor (opcional): el colaborador que originó el aviso. Si se pasa,
-// de los LÍDERES REGIONALES solo se notifica al que lidera a ese colaborador
-// (su equipo / sus zonas), no a los líderes de otras regiones.
 async function notifyRoles(roles, payload) {
   if (!roles || roles.length === 0) return;
   try {
-    const { emisor, ...datos } = payload;
-    let recipients = await db.User.findAll({
+    const recipients = await db.User.findAll({
       where: { rol: roles, activo: true },
-      attributes: ['id', 'rol', 'zona', 'lider_regional_id'],
+      attributes: ['id'],
     });
-    if (emisor) {
-      const { esDelEquipo } = require('./equipo');
-      recipients = recipients.filter(u => u.rol !== 'lider_regional' || esDelEquipo(u, emisor));
-    }
-    await Promise.all(recipients.map(u => notify({ ...datos, user_id: u.id })));
+    await Promise.all(recipients.map(u => notify({ ...payload, user_id: u.id })));
   } catch (err) {
     console.error('[notifications] Error notificando roles:', err.message);
   }
 }
 
-module.exports = { notify, notifyRoles, sendCredentialsEmail };
+// Notifica a una lista concreta de usuarios (p. ej. los jefes del emisor
+// según el organigrama: services/equipo.destinatariosDe)
+async function notifyUsers(ids, payload) {
+  const unicos = [...new Set((ids || []).filter(Boolean))];
+  if (!unicos.length) return;
+  try {
+    await Promise.all(unicos.map(id => notify({ ...payload, user_id: id })));
+  } catch (err) {
+    console.error('[notifications] Error notificando usuarios:', err.message);
+  }
+}
+
+module.exports = { notify, notifyRoles, notifyUsers, sendCredentialsEmail };

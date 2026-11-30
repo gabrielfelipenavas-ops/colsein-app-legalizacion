@@ -41,6 +41,8 @@ const User = sequelize.define('User', {
   rol: { type: Sequelize.ENUM('comercial', 'lider_regional', 'gerente_ventas', 'control_interno', 'administrador', 'contabilidad', 'gerente_general', 'presidente', 'gerente_aveva', 'desarrollador_aveva', 'asistente_gerencia'), defaultValue: 'comercial' },
   zona: Sequelize.STRING(100),
   lider_regional_id: Sequelize.INTEGER,
+  // Jefe directo en el organigrama (ver services/equipo.js)
+  jefe_id: Sequelize.INTEGER,
   vehiculo_tipo: { type: Sequelize.ENUM('CARRO', 'MOTO'), defaultValue: 'CARRO' },
   placa: Sequelize.STRING(10),
   telefono: Sequelize.STRING(20),

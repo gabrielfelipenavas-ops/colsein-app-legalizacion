@@ -578,58 +578,26 @@ export default function AprobacionesPage() {
   const [loading, setLoading] = useState(false);
   const [reviewing, setReviewing] = useState(null);
 
-  const esAutorizador = ['gerente_ventas', 'gerente_aveva', 'gerente_general', 'presidente'].includes(user?.rol);
+  // Solo el gerente de ventas (comercial), el gerente AVEVA y el presidente
+  // aprueban y autorizan, y solo a quienes tienen bajo su mando en el organigrama.
+  const esAutorizador = ['gerente_ventas', 'gerente_aveva', 'presidente'].includes(user?.rol);
 
-  const APROBADORES = ['lider_regional', 'gerente_ventas', 'gerente_aveva', 'gerente_general', 'presidente'];
-  const GERENTES = ['gerente_ventas', 'gerente_general', 'gerente_aveva'];
-  // Roles que REVISAN legalizaciones (validan facturas y marcan `revisado`):
-  // réplica de REVISORES del backend (roles.js) + presidente (superusuario).
-  const REVISORES = ['asistente_gerencia', ...GERENTES, 'control_interno', 'presidente'];
-
-  // Réplica de la regla de jerarquía del backend (roles.js → puedeAprobar)
-  const puedeAprobar = (rol, emisor) => {
-    if (emisor === 'presidente') return false;
-    if (GERENTES.includes(emisor)) return rol === 'presidente';
-    if (emisor === 'administrador') return ['gerente_general', 'presidente'].includes(rol);
-    if (emisor === 'desarrollador_aveva') return ['gerente_aveva', 'presidente'].includes(rol);
-    if (rol === 'gerente_aveva') return false; // el gerente AVEVA solo aprueba a su línea
-    return APROBADORES.includes(rol);
-  };
-
+  // El servidor marca en cada fila lo que ESTE usuario puede hacer con ella
+  // (puede_aprobar / puede_revisar), según su rol y el organigrama.
   const canApproveItem = (item) => {
-    const rol = user?.rol;
-    // Administrador, control interno y contabilidad: solo lectura/auditoría, no aprueban
-    if (!APROBADORES.includes(rol)) return false;
-
-    // Nadie aprueba sus propias solicitudes
-    const emisorId = item.user_id ?? item.User?.id;
-    if (emisorId === user?.id) return false;
-
-    if (!puedeAprobar(rol, item.User?.rol)) return false;
-
-    if (tab === 'legalizaciones') return ['enviado', 'revisado'].includes(item.estado);
-    if (tab === 'kilometrajes') {
-      if (rol === 'lider_regional') return item.estado === 'enviado';
-      return ['enviado', 'revisado'].includes(item.estado);
-    }
-    return item.estado === 'enviado'; // anticipos
-  };
-
-  // ¿Puede el usuario REVISAR esta legalización (validar facturas, marcar `revisado`)?
-  const canReviewItem = (item) => {
-    if (!['legalizaciones', 'kilometrajes'].includes(tab)) return false;
-    if (!REVISORES.includes(user?.rol)) return false;
-    const emisorId = item.user_id ?? item.User?.id;
-    if (emisorId === user?.id) return false; // nadie revisa lo suyo
+    if (!item.puede_aprobar) return false;
+    if (tab === 'anticipos') return item.estado === 'enviado';
     return ['enviado', 'revisado'].includes(item.estado);
   };
 
-  // ¿Puede el usuario decidir una solicitud de autorización (taxi / gasto especial / modificación)?
-  const canDecideAutorizacion = (sol) => {
-    if (!esAutorizador) return false;
-    if (sol.user_id === user?.id) return false; // nadie se autoriza a sí mismo
-    return puedeAprobar(user?.rol, sol.User?.rol);
+  // ¿Puede REVISAR (validar facturas, marcar `revisado` o devolver)?
+  const canReviewItem = (item) => {
+    if (!['legalizaciones', 'kilometrajes'].includes(tab)) return false;
+    return !!item.puede_revisar && ['enviado', 'revisado'].includes(item.estado);
   };
+
+  // Solicitudes de autorización (taxi / gasto especial / modificación)
+  const canDecideAutorizacion = (sol) => esAutorizador && !!sol.puede_decidir && sol.user_id !== user?.id;
 
   const load = async () => {
     setLoading(true);

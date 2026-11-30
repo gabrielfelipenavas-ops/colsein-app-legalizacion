@@ -12,6 +12,7 @@ import LegalizacionPage from './pages/LegalizacionPage';
 import ReportesPage from './pages/ReportesPage';
 import ClientesPage from './pages/ClientesPage';
 import UsuariosPage from './pages/UsuariosPage';
+import OrganigramaPage from './pages/OrganigramaPage';
 import AprobacionesPage from './pages/AprobacionesPage';
 import ContabilidadPage from './pages/ContabilidadPage';
 import './index.css';
@@ -44,6 +45,7 @@ function App() {
             <Route path="reportes" element={<ReportesPage />} />
             <Route path="clientes" element={<ClientesPage />} />
             <Route path="usuarios" element={<UsuariosPage />} />
+            <Route path="organigrama" element={<OrganigramaPage />} />
             <Route path="aprobaciones" element={<AprobacionesPage />} />
             <Route path="contabilidad" element={<ContabilidadPage />} />
           </Route>
