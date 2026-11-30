@@ -12,7 +12,10 @@ const archivos = require('../services/archivos');
 
 // POST /api/auth/login
 router.post('/login', [
-  body('email').isEmail().normalizeEmail(),
+  // El correo ES el usuario: se acepta con mayúsculas o minúsculas y con espacios
+  // alrededor. (No se usa normalizeEmail: a los correos de Gmail les quita los
+  // puntos y el usuario dejaba de coincidir con el guardado.)
+  body('email').trim().isEmail(),
   body('password').isLength({ min: 4 }),
 ], async (req, res) => {
   try {
