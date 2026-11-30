@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
-import { Plus, ArrowLeft, ArrowRight, Receipt, Car, Bike, CheckCircle, AlertTriangle, Send, Navigation, Flag } from 'lucide-react';
-import { kmAPI, reportAPI, tripAPI } from '../services/api';
-import { fmt, fmtNum, dateStr, calcKm, monthName } from '../utils/helpers';
+import { Plus, ArrowLeft, ArrowRight, Receipt, Car, Bike, CheckCircle, AlertTriangle, Send, Navigation, Flag, Lock, Unlock, Trash2 } from 'lucide-react';
+import { kmAPI, reportAPI, tripAPI, authorizationAPI } from '../services/api';
+import { fmt, fmtNum, dateStr, monthName, ESTADOS_FLUJO_LABEL, ESTADOS_COLOR, ESTADOS_BLOQUEADOS } from '../utils/helpers';
+import MensajeRevisor from '../components/MensajeRevisor';
 import AddEntryModal from '../components/AddEntryModal';
 import RecorridoModal from '../components/RecorridoModal';
 
@@ -44,13 +45,52 @@ export default function KilometrajePage() {
   const prevMonth = () => setPeriod(p => ({ month: p.month === 1 ? 12 : p.month - 1, year: p.month === 1 ? p.year - 1 : p.year }));
   const nextMonth = () => setPeriod(p => ({ month: p.month === 12 ? 1 : p.month + 1, year: p.month === 12 ? p.year + 1 : p.year }));
 
+  // El reporte de kilometraje funciona como una legalización: se envía, la
+  // asistente lo revisa, el gerente lo aprueba o lo devuelve con un mensaje.
+  const estado = report?.estado || 'borrador';
+  const bloqueado = ESTADOS_BLOQUEADOS.includes(estado);
+
   const handleSubmit = async () => {
     if (!report) return;
+    const msg = estado === 'rechazado'
+      ? `¿Reenviar el kilometraje de ${monthName(period.month - 1)} con las correcciones? Volverá a revisión y aprobación.`
+      : `¿Enviar el kilometraje de ${monthName(period.month - 1)} para revisión y aprobación? Después no podrás modificarlo sin autorización.`;
+    if (!confirm(msg)) return;
     try {
       await kmAPI.submitReport(report.id);
       load();
     } catch (err) {
       alert(err.response?.data?.error || 'Error al enviar');
+    }
+  };
+
+  const solicitarModificacion = async () => {
+    const motivo = prompt('¿Por qué necesitas modificar este reporte de kilometraje? (obligatorio)');
+    if (!motivo || !motivo.trim()) return;
+    try {
+      const { data } = await authorizationAPI.request({
+        tipo: 'modificacion',
+        concepto: `Modificar Kilometraje ${monthName(period.month - 1)} ${period.year}`,
+        detalle: motivo.trim(),
+        ref_tipo: 'kilometraje',
+        ref_id: report.id,
+      });
+      alert(data.estado === 'autorizado'
+        ? 'Reporte desbloqueado: ya puedes modificarlo.'
+        : 'Solicitud enviada. Cuando gerencia la autorice, el reporte volverá a borrador para que puedas editarlo y reenviarlo.');
+      load();
+    } catch (err) {
+      alert(err.response?.data?.error || 'No se pudo crear la solicitud de modificación');
+    }
+  };
+
+  const eliminarRegistro = async (e) => {
+    if (!confirm(`¿Eliminar el registro de ${e.cliente_nombre} (${dateStr(e.fecha)})?`)) return;
+    try {
+      await kmAPI.deleteEntry(e.id);
+      load();
+    } catch (err) {
+      alert(err.response?.data?.error || 'No se pudo eliminar el registro');
     }
   };
 
@@ -74,10 +114,16 @@ export default function KilometrajePage() {
           <button onClick={prevMonth} className="btn-outline !p-2 !rounded-lg"><ArrowLeft size={16} /></button>
           <div className="text-center">
             <p className="text-base font-extrabold text-colsein-600">{monthName(period.month - 1)} {period.year}</p>
-            <p className="text-[11px] text-slate-400">{entries.length} registros {report?.estado && `· ${report.estado}`}</p>
+            <p className="text-[11px] text-slate-400">{entries.length} registros</p>
+            {report && (
+              <span className={`inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${ESTADOS_COLOR[estado] || ''}`}>
+                {bloqueado && <Lock size={10} />} {ESTADOS_FLUJO_LABEL[estado] || estado}
+              </span>
+            )}
           </div>
           <button onClick={nextMonth} className="btn-outline !p-2 !rounded-lg"><ArrowRight size={16} /></button>
         </div>
+        {report && <MensajeRevisor obs={report.ultima_observacion} estado={estado} queCorregir="los registros (puedes agregar o eliminar visitas)" />}
       </div>
 
       {/* Summary */}
@@ -97,12 +143,26 @@ export default function KilometrajePage() {
       </div>
 
       {/* Actions */}
-      <div className="px-4 pt-3 flex gap-2">
-        <button onClick={() => setShowAdd(true)} className="btn-primary flex-1"><Plus size={18} /> Registrar Visita</button>
-        {report && report.estado === 'borrador' && entries.length > 0 && (
-          <button onClick={handleSubmit} className="btn-outline !px-3"><Send size={16} /></button>
-        )}
-      </div>
+      {bloqueado ? (
+        <div className="mx-4 mt-3 p-3 rounded-xl bg-slate-100 border border-slate-200">
+          <p className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+            <Lock size={14} className="shrink-0" />
+            {estado === 'aprobado' ? 'Este reporte ya fue aprobado.' : 'Este reporte ya fue enviado y está en revisión/aprobación.'} No se puede modificar.
+          </p>
+          <button onClick={solicitarModificacion} className="mt-2 text-xs text-violet-600 font-bold flex items-center gap-1">
+            <Unlock size={13} /> Solicitar autorización de modificación
+          </button>
+        </div>
+      ) : (
+        <div className="px-4 pt-3 flex gap-2">
+          <button onClick={() => setShowAdd(true)} className="btn-primary flex-1"><Plus size={18} /> Registrar Visita</button>
+          {report && entries.length > 0 && (
+            <button onClick={handleSubmit} className="btn-outline !px-3 !border-colsein-500 !text-colsein-600 flex items-center gap-1 text-xs font-bold">
+              <Send size={16} /> {estado === 'rechazado' ? 'Reenviar' : 'Enviar'}
+            </button>
+          )}
+        </div>
+      )}
       <div className="px-4 pt-2">
         {activeTrip ? (
           <button onClick={() => setShowTrip(true)}
@@ -140,6 +200,7 @@ export default function KilometrajePage() {
               <th className="text-right py-2 px-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Km</th>
               <th className="text-right py-2 px-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Valor Km</th>
               <th className="text-right py-2 px-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Apoyos</th>
+              {!bloqueado && <th className="w-6" />}
             </tr>
           </thead>
           <tbody>
@@ -159,6 +220,7 @@ export default function KilometrajePage() {
                   <td className="py-2 px-1 font-mono text-[11px] whitespace-nowrap">{dateStr(e.fecha)}</td>
                   <td className="py-2 px-1 font-semibold max-w-[100px] truncate">
                     {e.cliente_nombre}
+                    {e.Client?.nit && <span className="block text-[8px] font-normal text-slate-400 font-mono">NIT {e.Client.nit}</span>}
                     {taxiLegalizado && (
                       <span className="block text-[8px] font-bold text-violet-700 whitespace-nowrap" title="El taxi de este registro se paga por la legalización de gastos, no por este reporte">
                         🚕 Taxi en Legalización #{e.taxiExpense.legalization_id}
@@ -178,11 +240,16 @@ export default function KilometrajePage() {
                   </td>
                   <td className="py-2 px-1 text-right font-bold font-mono text-colsein-600">{fmt(valorKm)}</td>
                   <td className="py-2 px-1 text-right font-mono text-slate-500">{apoyos > 0 ? fmt(apoyos) : '—'}</td>
+                  {!bloqueado && (
+                    <td className="py-2 pl-1 text-right">
+                      <button onClick={() => eliminarRegistro(e)} className="text-red-400 hover:text-red-600 p-1" title="Eliminar registro"><Trash2 size={12} /></button>
+                    </td>
+                  )}
                 </tr>
               );
             })}
             {entries.length === 0 && (
-              <tr><td colSpan={6} className="text-center text-slate-400 py-8">No hay registros para este periodo</td></tr>
+              <tr><td colSpan={7} className="text-center text-slate-400 py-8">No hay registros para este periodo</td></tr>
             )}
           </tbody>
           {entries.length > 0 && (

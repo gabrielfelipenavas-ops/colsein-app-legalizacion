@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
-import { Camera, FileText, CheckCircle, Edit, PlusCircle, Save, X, Trash2, DollarSign, AlertTriangle, Mail, Search, Link2, ChevronDown, ChevronUp, Download, Unlink, ExternalLink, Eye, Image as ImageIcon } from 'lucide-react';
+import { Camera, FileText, CheckCircle, Edit, PlusCircle, Save, X, Trash2, DollarSign, AlertTriangle, Mail, Search, Link2, ChevronDown, ChevronUp, Download, Unlink, ExternalLink, Eye, Image as ImageIcon, Lock } from 'lucide-react';
 import { expenseAPI, emailAPI, establishmentAPI } from '../services/api';
 import { fmt, validarFechaGasto } from '../utils/helpers';
 import SoporteViewer from '../components/SoporteViewer';
+import VistosBuenos from '../components/VistosBuenos';
 
 const CATEGORIAS = [
   { value: 'alimentacion', label: 'Alimentación' },
@@ -750,7 +751,13 @@ function ExpenseDetailModal({ expense, onClose, onSaved, initialEdit = false }) 
           ) : (
             <>
               <button onClick={onClose} className="btn-outline flex-1 !py-3 !text-xs">Cerrar</button>
-              <button onClick={() => setEditing(true)} className="btn-primary flex-1 !py-3 !text-xs"><Edit size={14} /> Editar</button>
+              {expense.bloqueado ? (
+                <p className="flex-[2] flex items-center justify-center gap-1 px-2 rounded-xl bg-slate-100 text-slate-600 text-[10px] font-semibold text-center">
+                  <Lock size={12} className="shrink-0" /> En la Legalización #{expense.legalization_id}, ya enviada: no se puede modificar sin autorización
+                </p>
+              ) : (
+                <button onClick={() => setEditing(true)} className="btn-primary flex-1 !py-3 !text-xs"><Edit size={14} /> Editar</button>
+              )}
             </>
           )}
         </div>
@@ -934,7 +941,9 @@ export default function FacturasPage() {
     try {
       await expenseAPI.delete(id);
       loadExpenses();
-    } catch {}
+    } catch (err) {
+      alert(err.response?.data?.error || 'No se pudo eliminar el gasto');
+    }
   };
 
   const openManual = () => {
@@ -1246,9 +1255,16 @@ export default function FacturasPage() {
                       {exp.kilometrage_entry_id && (
                         <span className="text-[9px] font-bold bg-violet-100 text-violet-700 px-1.5 py-0.5 rounded" title="Taxi registrado en la pestaña Kilometraje. Se puede incluir en una legalización (rubro Transportes).">🚕 Kilometraje</span>
                       )}
+                      {exp.legalization_id && (
+                        <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded inline-flex items-center gap-0.5 ${exp.bloqueado ? 'bg-slate-200 text-slate-700' : 'bg-blue-100 text-blue-700'}`}
+                          title={exp.bloqueado ? 'La legalización ya fue enviada: el gasto no se puede modificar sin autorización' : 'La legalización aún no se ha enviado (o fue devuelta): el gasto se puede modificar'}>
+                          {exp.bloqueado && <Lock size={9} />} Legalización #{exp.legalization_id}
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-slate-700 font-semibold truncate">{exp.establecimiento || 'Sin establecimiento'}</p>
                     <p className="text-sm font-extrabold text-slate-800">{fmt(exp.valor)}</p>
+                    {exp.legalization_id && <div className="mt-1"><VistosBuenos validado={exp.validado} aprobado={exp.aprobado} size="xs" /></div>}
                   </div>
                 </div>
                 <div className="flex gap-2">
@@ -1257,7 +1273,11 @@ export default function FacturasPage() {
                     className="flex-1 flex items-center justify-center gap-1 py-2 rounded-lg bg-white border border-slate-200 text-slate-600 text-xs font-bold hover:bg-slate-100 transition-colors">
                     <Eye size={12} /> Ver
                   </button>
-                  {exp.kilometrage_entry_id ? (
+                  {exp.bloqueado ? (
+                    <p className="flex-[2] flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-slate-100 text-slate-600 text-[10px] font-semibold text-center">
+                      <Lock size={11} className="shrink-0" /> Bloqueado: la Legalización #{exp.legalization_id} ya fue enviada
+                    </p>
+                  ) : exp.kilometrage_entry_id ? (
                     <p className="flex-[2] flex items-center justify-center px-2 py-2 rounded-lg bg-violet-50 text-violet-700 text-[10px] font-semibold text-center">
                       Se edita o elimina desde la pestaña Kilometraje
                     </p>

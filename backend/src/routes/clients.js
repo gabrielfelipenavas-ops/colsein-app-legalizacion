@@ -4,6 +4,27 @@ const { auth, requireRole } = require('../middleware/auth');
 const multer = require('multer');
 const ExcelJS = require('exceljs');
 const uploadFile = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+const { Op } = db.Sequelize;
+
+// Solo los dígitos del NIT, sin el dígito de verificación: "800.002.030-1",
+// "800002030-1" y "800002030" son el mismo NIT.
+function nitBase(nit) {
+  if (!nit) return '';
+  const limpio = String(nit).trim().replace(/\s/g, '');
+  const sinDv = limpio.includes('-') ? limpio.slice(0, limpio.lastIndexOf('-')) : limpio;
+  return sinDv.replace(/\D/g, '');
+}
+
+// Expresión SQL con los dígitos del NIT guardado (sin dígito de verificación)
+const nitBaseSql = () => db.sequelize.literal(
+  `regexp_replace(split_part(coalesce("Client"."nit", ''), '-', 1), '[^0-9]', '', 'g')`
+);
+
+async function buscarPorNit(nit) {
+  const base = nitBase(nit);
+  if (base.length < 5) return null;
+  return db.Client.findOne({ where: db.sequelize.where(nitBaseSql(), base) });
+}
 
 // GET /api/clients
 router.get('/', auth, async (req, res) => {
@@ -11,7 +32,14 @@ router.get('/', auth, async (req, res) => {
     const where = {};
     if (req.query.activo !== 'all') where.activo = true;
     if (req.query.zona) where.zona = req.query.zona;
-    if (req.query.search) where.nombre = { [db.Sequelize.Op.iLike]: `%${req.query.search}%` };
+    // Búsqueda por nombre O por NIT (con o sin puntos / dígito de verificación)
+    if (req.query.search) {
+      const q = String(req.query.search).trim();
+      const ors = [{ nombre: { [Op.iLike]: `%${q}%` } }];
+      const digitos = nitBase(q);
+      if (digitos.length >= 3) ors.push(db.sequelize.where(nitBaseSql(), { [Op.like]: `${digitos}%` }));
+      where[Op.or] = ors;
+    }
 
     const clients = await db.Client.findAll({ where, order: [['nombre', 'ASC']], limit: parseInt(req.query.limit || '500') });
     res.json(clients);
@@ -20,12 +48,32 @@ router.get('/', auth, async (req, res) => {
   }
 });
 
-// POST /api/clients
+// POST /api/clients — crea un cliente. Si ya existe uno con el mismo NIT (o,
+// sin NIT, con el mismo nombre) se devuelve ese en vez de duplicarlo.
+// Respuesta: el cliente + `nuevo: true|false`.
 router.post('/', auth, async (req, res) => {
   try {
-    const client = await db.Client.create(req.body);
-    res.status(201).json(client);
+    const nombre = String(req.body.nombre || '').trim();
+    const nit = req.body.nit ? String(req.body.nit).trim() : null;
+    if (!nombre) return res.status(400).json({ error: 'El nombre del cliente es obligatorio' });
+
+    const existente = nit
+      ? await buscarPorNit(nit)
+      : await db.Client.findOne({ where: { nombre: { [Op.iLike]: nombre } } });
+    if (existente) {
+      // Completar el NIT si el cliente existía sin él
+      if (nit && !existente.nit) await existente.update({ nit });
+      return res.json({ ...existente.toJSON(), nuevo: false });
+    }
+
+    // Solo campos permitidos (evita asignación masiva de columnas)
+    const campos = ['direccion', 'ciudad', 'departamento', 'zona', 'latitud', 'longitud', 'contacto_nombre', 'contacto_telefono'];
+    const data = { nombre, nit, activo: true };
+    for (const c of campos) if (req.body[c] !== undefined && req.body[c] !== '') data[c] = req.body[c];
+    const client = await db.Client.create(data);
+    res.status(201).json({ ...client.toJSON(), nuevo: true });
   } catch (err) {
+    console.error('Crear cliente error:', err);
     res.status(500).json({ error: 'Error al crear cliente' });
   }
 });

@@ -72,6 +72,8 @@ router.get('/legalizations/:year/:month', auth, requireRole(...CONTABLES), async
         id: e.id, fecha: e.fecha, categoria: e.categoria, establecimiento: e.establecimiento,
         numero_factura: e.numero_factura, valor: e.valor, iva: e.iva, impoconsumo: e.impoconsumo,
         servicio: e.servicio, propina: e.propina, valor_legalizable: e.valor_legalizable,
+        // Vistos buenos: Revisado (asistente de gerencia) y Aprobado (gerente)
+        validado: !!e.validado, aprobado: !!e.aprobado,
       })),
     }));
     const totalLineas = resumen.reduce((s, l) => s + l.gastos.length, 0);

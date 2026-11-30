@@ -1,7 +1,13 @@
 const router = require('express').Router();
 const db = require('../models');
 const { auth } = require('../middleware/auth');
-const { estimateRoute } = require('../services/distance');
+const { estimateRoute, kmDeTrazo } = require('../services/distance');
+const { estaBloqueado } = require('../services/flujo');
+
+// Máximo de puntos del trazo que se guardan por recorrido (~1 cada 5-10 s
+// durante 8-10 horas). Si se supera, se van descartando los más viejos de
+// forma intercalada para no perder la forma del recorrido.
+const MAX_TRACK = 6000;
 
 // Tarifas vigentes (config en BD, con respaldo por env y por defecto)
 async function getTarifas() {
@@ -16,12 +22,17 @@ function normPoint(p, orden) {
   const lng = Number(p?.lng);
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
   const tipos = ['salida', 'visita', 'regreso'];
+  const clientId = parseInt(p?.client_id, 10);
   return {
     orden,
     tipo: tipos.includes(p?.tipo) ? p.tipo : 'visita',
     label: (p?.label ? String(p.label) : '').slice(0, 200) || null,
+    // Cliente visitado (buscado por nombre o NIT en la app)
+    client_id: Number.isFinite(clientId) ? clientId : null,
+    nit: p?.nit ? String(p.nit).slice(0, 20) : null,
     lat,
     lng,
+    acc: Number.isFinite(Number(p?.accuracy)) ? Math.round(Number(p.accuracy)) : null,
     ts: p?.ts ? String(p.ts).slice(0, 40) : null,
   };
 }
@@ -134,6 +145,36 @@ router.delete('/:id/points/last', auth, async (req, res) => {
   }
 });
 
+// POST /api/trips/:id/track — el celular envía, por lotes, los puntos que va
+// tomando mientras el recorrido está en curso (GPS, wifi o red celular). Con
+// ellos se dibuja el trazo real y se miden los km al pulsar "Detener".
+router.post('/:id/track', auth, async (req, res) => {
+  try {
+    const trip = await db.Trip.findOne({ where: { id: req.params.id, user_id: req.user.id } });
+    if (!trip) return res.status(404).json({ error: 'Recorrido no encontrado' });
+    if (trip.estado !== 'en_curso') return res.json({ ok: true, ignorado: true, km_gps: parseFloat(trip.km_gps || 0) });
+
+    const nuevos = (Array.isArray(req.body?.puntos) ? req.body.puntos : [])
+      .slice(0, 1000)
+      .map((p) => ({
+        lat: Number(p?.lat), lng: Number(p?.lng),
+        acc: Number.isFinite(Number(p?.acc)) ? Math.round(Number(p.acc)) : null,
+        ts: Number.isFinite(Number(p?.ts)) ? Number(p.ts) : Date.now(),
+      }))
+      .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180);
+
+    let track = [...(trip.track || []), ...nuevos].sort((a, b) => a.ts - b.ts);
+    while (track.length > MAX_TRACK) track = track.filter((_, i) => i % 2 === 0 || i === track.length - 1);
+    trip.track = track;
+    trip.km_gps = kmDeTrazo(track);
+    await trip.save();
+    res.json({ ok: true, puntos: track.length, km_gps: parseFloat(trip.km_gps || 0) });
+  } catch (err) {
+    console.error('Track trip error:', err);
+    res.status(500).json({ error: 'No se pudo guardar el trazo del recorrido' });
+  }
+});
+
 // POST /api/trips/:id/finish — cerrar recorrido (opcionalmente con punto de regreso)
 router.post('/:id/finish', auth, async (req, res) => {
   try {
@@ -147,6 +188,7 @@ router.post('/:id/finish', auth, async (req, res) => {
       if (p) { puntos.push(p); trip.puntos = puntos; await trip.save(); }
     }
     trip.estado = 'finalizado';
+    trip.km_gps = kmDeTrazo(trip.track || []);
     await trip.save();
     await recomputeTrip(trip);
     res.json(trip);
@@ -180,8 +222,8 @@ router.post('/:id/confirm', auth, async (req, res) => {
       where: { user_id: req.user.id, periodo_mes: mes, periodo_anio: anio },
       defaults: { user_id: req.user.id, periodo_mes: mes, periodo_anio: anio, estado: 'borrador' },
     });
-    if (report.estado === 'aprobado') {
-      return res.status(400).json({ error: 'El reporte de ese mes ya está aprobado y no se puede modificar' });
+    if (estaBloqueado(report.estado)) {
+      return res.status(400).json({ error: 'El reporte de kilometraje de ese mes ya fue enviado para aprobación. Solicita autorización de modificación para poder agregar este recorrido.' });
     }
 
     const { carro, moto } = await getTarifas();
@@ -215,6 +257,7 @@ router.post('/:id/confirm', auth, async (req, res) => {
         user_id: req.user.id,
         fecha: trip.fecha,
         cliente_nombre: nombre,
+        client_id: hasta.tipo === 'regreso' ? null : (hasta.client_id || null),
         medio: trip.medio,
         km_inicial: 0,
         km_final: 0,

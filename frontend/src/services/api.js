@@ -56,6 +56,8 @@ export const kmAPI = {
   },
   submitReport: (id) => api.post(`/kilometraje/reports/${id}/submit`),
   approveReport: (id, action, comentarios) => api.post(`/kilometraje/reports/${id}/approve`, { action, comentarios }),
+  // Revisión de la asistente de gerencia: action 'revisar' | 'rechazar' (devolver)
+  reviewReport: (id, action, comentarios) => api.post(`/kilometraje/reports/${id}/review`, { action, comentarios }),
   getPending: () => api.get('/kilometraje/pending'),
 };
 
@@ -64,6 +66,8 @@ export const tripAPI = {
   list: (params) => api.get('/trips', { params }),
   start: (data) => api.post('/trips', data),            // { medio, fecha, punto:{lat,lng,label} }
   addPoint: (id, punto) => api.post(`/trips/${id}/points`, punto),
+  // Lote de puntos del trazo real (GPS / wifi / red celular) mientras está en curso
+  track: (id, puntos) => api.post(`/trips/${id}/track`, { puntos }),
   undoLast: (id) => api.delete(`/trips/${id}/points/last`),
   finish: (id, punto) => api.post(`/trips/${id}/finish`, punto ? { punto } : {}),
   confirm: (id, total_km) => api.post(`/trips/${id}/confirm`, { total_km }),
@@ -120,6 +124,8 @@ export const expenseAPI = {
     return api.post('/expenses/ocr', fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 180000 });
   },
   delete: (id) => api.delete(`/expenses/${id}`),
+  // Visto bueno "Aprobado" del gerente, factura por factura
+  approve: (id, aprobado) => api.put(`/expenses/${id}/approve`, { aprobado }),
   validate: (id, validado, observaciones) => api.put(`/expenses/${id}/validate`, observaciones !== undefined ? { validado, observaciones } : { validado }),
 };
 

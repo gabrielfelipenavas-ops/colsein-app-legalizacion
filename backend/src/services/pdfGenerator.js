@@ -70,6 +70,64 @@ const conceptoTransporte = (e) => {
 // fecha, categoría, establecimiento, valor y N.º de factura. Tres por página.
 const SOPORTES_POR_PAGINA = 3;
 
+// Soportes en PDF (facturas electrónicas descargadas, etc.): pdfkit no puede
+// dibujar un PDF dentro de otro. Por eso el generador deja reservado el
+// recuadro donde va cada página del soporte y, al terminar, `incrustarPdfs`
+// (con pdf-lib) estampa allí las páginas del PDF original. Así la evidencia en
+// PDF sale DENTRO del PDF de la legalización, igual que las fotos.
+const MAX_PAGINAS_PDF_SOPORTE = 15;
+async function leerPdfSoporte(ruta) {
+  try {
+    const { PDFDocument } = require('pdf-lib');
+    const src = await PDFDocument.load(fs.readFileSync(ruta), { ignoreEncryption: true });
+    const paginas = Math.min(src.getPageCount(), MAX_PAGINAS_PDF_SOPORTE);
+    if (!paginas) return { texto: 'El PDF del soporte está vacío (vuelve a subirlo)' };
+    return { pdf: ruta, paginas, totalPaginas: src.getPageCount() };
+  } catch (err) {
+    console.error(`[pdfGenerator] No se pudo leer el PDF de soporte ${ruta}:`, err.message);
+    return { texto: 'No se pudo leer el PDF del soporte (puede estar dañado o protegido). Se incluye en la descarga de "Facturas".' };
+  }
+}
+
+// Reserva el recuadro (en la página actual) donde irá la página `pagina` del
+// PDF de soporte. Coordenadas de pdfkit (origen arriba a la izquierda).
+function reservarPdf(doc, ruta, pagina, x, y, w, h) {
+  const range = doc.bufferedPageRange();
+  (doc._pdfSoportes = doc._pdfSoportes || []).push({ pageIndex: range.start + range.count - 1, ruta, pagina, caja: { x, y, w, h } });
+}
+
+// Estampa las páginas de los soportes PDF en los recuadros reservados.
+async function incrustarPdfs(buffer, reservas) {
+  if (!reservas || !reservas.length) return buffer;
+  const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
+  const out = await PDFDocument.load(buffer);
+  const fuente = await out.embedFont(StandardFonts.Helvetica);
+  const fuentes = {};
+  for (const r of reservas) {
+    const page = out.getPage(r.pageIndex);
+    const H = page.getHeight();
+    try {
+      if (!fuentes[r.ruta]) fuentes[r.ruta] = await PDFDocument.load(fs.readFileSync(r.ruta), { ignoreEncryption: true });
+      const [emb] = await out.embedPdf(fuentes[r.ruta], [r.pagina]);
+      const escala = Math.min(r.caja.w / emb.width, r.caja.h / emb.height);
+      const w = emb.width * escala;
+      const h = emb.height * escala;
+      const x = r.caja.x + (r.caja.w - w) / 2;
+      const yArriba = r.caja.y + (r.caja.h - h) / 2;
+      page.drawPage(emb, { x, y: H - yArriba - h, width: w, height: h });
+    } catch (err) {
+      console.error(`[pdfGenerator] No se pudo incrustar ${r.ruta} (pág. ${r.pagina + 1}):`, err.message);
+      page.drawText('No se pudo incrustar esta página del PDF de soporte.', {
+        x: r.caja.x + 10, y: H - r.caja.y - r.caja.h / 2, size: 10, font: fuente, color: rgb(0.72, 0.11, 0.11),
+      });
+      page.drawText('Se incluye en la descarga de "Facturas".', {
+        x: r.caja.x + 10, y: H - r.caja.y - r.caja.h / 2 - 14, size: 9, font: fuente, color: rgb(0.72, 0.11, 0.11),
+      });
+    }
+  }
+  return Buffer.from(await out.save());
+}
+
 // Lee y normaliza la foto de un gasto para pdfkit (que solo acepta JPEG/PNG):
 // corrige la orientación EXIF del celular, convierte HEIC/WEBP/GIF/BMP y
 // reduce fotos enormes para que el PDF no pese demasiado.
@@ -84,7 +142,7 @@ async function prepararSoporte(exp, uploadDir, tam = 'miniatura') {
   const ruta = await archivos.asegurar(exp.imagen_url);
   if (!ruta) return { texto: 'Imagen no disponible en el servidor (vuelve a subir el soporte)' };
   const ext = path.extname(ruta).toLowerCase();
-  if (ext === '.pdf') return { texto: `Soporte en PDF: ${path.basename(ruta)}\n(se adjunta en la descarga de "Facturas")` };
+  if (ext === '.pdf') return leerPdfSoporte(ruta);
   try {
     const sharp = require('sharp');
     const dim = tam === 'original' ? { width: 2400, height: 3200, quality: 90 } : { width: 1400, height: 1800, quality: 82 };
@@ -163,6 +221,9 @@ async function anexoSoportes(doc, sorted, legalization, { left, W, bottomLimit }
       const iw = BOX_W - IMG_PAD * 2, ih = BOX_H - CAP_H - IMG_PAD * 2;
       if (sop.buffer) {
         doc.image(sop.buffer, ix, iy, { fit: [iw, ih], align: 'center', valign: 'center' });
+      } else if (sop.pdf) {
+        // Primera página del PDF de soporte (se estampa al final con pdf-lib)
+        reservarPdf(doc, sop.pdf, 0, ix, iy, iw, ih);
       } else {
         faltaEvidencia(doc, ix, iy, iw, ih, sop.texto);
       }
@@ -174,12 +235,34 @@ async function anexoSoportes(doc, sorted, legalization, { left, W, bottomLimit }
   // cada renglón de la factura (NIT, resolución, IVA, propina) sin lupa.
   // Todos los comprobantes van numerados en este anexo: los que tienen foto, a
   // página completa; los que no, con una página "FALTA EVIDENCIA" para que el
-  // revisor vea exactamente cuál falta. Los soportes en PDF se adjuntan aparte.
+  // revisor vea exactamente cuál falta. Los soportes en PDF van completos (todas
+  // sus páginas, hasta MAX_PAGINAS_PDF_SOPORTE) incrustados aquí mismo.
   let n = 0;
   for (let idx = 0; idx < sorted.length; idx++) {
     const e = sorted[idx];
     const esPdf = e.imagen_url && String(e.imagen_url).toLowerCase().endsWith('.pdf');
-    const sop = esPdf ? { texto: `Soporte en PDF: se adjunta en la descarga de "Facturas"` } : await prepararSoporte(e, uploadDir, 'original');
+    const sop = esPdf ? soportes[idx] : await prepararSoporte(e, uploadDir, 'original');
+    if (sop.pdf) {
+      n += 1;
+      for (let j = 0; j < sop.paginas; j++) {
+        doc.addPage({ layout: 'portrait' });
+        const pw = doc.page.width - 56;
+        const pb = doc.page.height - 48;
+        const pags = sop.totalPaginas > 1 ? ` · PDF pág. ${j + 1} de ${sop.totalPaginas}` : ' · PDF';
+        doc.font('Helvetica-Bold').fontSize(9.5).fillColor(AZUL)
+          .text(`ANEXO — FACTURA ORIGINAL · Legalización N.º ${legalization.id} · comprobante #${idx + 1} de ${sorted.length}${pags}`, left, 28, { width: pw, lineBreak: false, ellipsis: true });
+        const estabPdf = [e.establecimiento, e.nit_establecimiento ? `NIT ${e.nit_establecimiento}` : null].filter(Boolean).join(' · ');
+        doc.font('Helvetica').fontSize(8).fillColor('#334155')
+          .text(`${fmtFecha(e.fecha)} · ${CATEGORIAS[e.categoria] || e.categoria} · ${estabPdf || '—'}${e.numero_factura ? ` · Fact. ${e.numero_factura}` : ''} · ${fmtCOP(e.valor)}`, left, 44, { width: pw, lineBreak: false, ellipsis: true });
+        const iyPdf = 60;
+        doc.lineWidth(0.5).strokeColor('#CBD5E1').rect(left, iyPdf, pw, pb - iyPdf).stroke();
+        reservarPdf(doc, sop.pdf, j, left + 3, iyPdf + 3, pw - 6, pb - iyPdf - 6);
+      }
+      if (sop.totalPaginas > sop.paginas) {
+        console.warn(`[pdfGenerator] Soporte PDF del gasto ${e.id}: se incluyen ${sop.paginas} de ${sop.totalPaginas} páginas`);
+      }
+      continue;
+    }
     if (sop.buffer) n += 1;
     // Las fotos verticales (la mayoría de los recibos) van en hoja vertical
     // para aprovechar toda la página; las apaisadas, en hoja horizontal.
@@ -528,4 +611,19 @@ async function generateLegalizationPdf(legalization, expenses, user, travelReque
   return doc;
 }
 
-module.exports = { generateLegalizationPdf };
+// Igual que generateLegalizationPdf pero devuelve el PDF terminado (Buffer),
+// con los soportes en PDF ya incrustados. Es lo que se descarga.
+async function generateLegalizationPdfBuffer(...args) {
+  const doc = await generateLegalizationPdf(...args);
+  const chunks = [];
+  const fin = new Promise((resolve, reject) => {
+    doc.on('data', (c) => chunks.push(c));
+    doc.on('end', resolve);
+    doc.on('error', reject);
+  });
+  doc.end();
+  await fin;
+  return incrustarPdfs(Buffer.concat(chunks), doc._pdfSoportes);
+}
+
+module.exports = { generateLegalizationPdf, generateLegalizationPdfBuffer };

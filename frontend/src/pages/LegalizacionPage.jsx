@@ -2,11 +2,12 @@ import { useState, useEffect } from 'react';
 import { Plus, FileText, DollarSign, Send, X, Download, CheckCircle, Shield, Calendar, Clock, Edit, Save, Unlock } from 'lucide-react';
 import { legalizationAPI, expenseAPI, anticipoAPI, reportAPI, authorizationAPI } from '../services/api';
 import { useAuth } from '../context/AuthContext';
-import { fmt, dateStr, ESTADOS_LABEL, ESTADOS_COLOR } from '../utils/helpers';
+import { fmt, dateStr, ESTADOS_FLUJO_LABEL, ESTADOS_COLOR } from '../utils/helpers';
 import FirmaModal from '../components/FirmaModal';
+import MensajeRevisor from '../components/MensajeRevisor';
 
 function StatusBadge({ status }) {
-  const label = ESTADOS_LABEL[status] || status;
+  const label = ESTADOS_FLUJO_LABEL[status] || status;
   const color = ESTADOS_COLOR[status] || 'bg-slate-100 text-slate-600';
   return <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${color}`}>{label}</span>;
 }
@@ -373,6 +374,10 @@ function EditarLegalizacionModal({ legalization, onClose, onSaved }) {
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
+          <MensajeRevisor obs={legalization.ultima_observacion} estado={legalization.estado} />
+          <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+            Para cambiar el valor, la fecha o el soporte de un gasto, edítalo en la pestaña <strong>Facturas</strong>. Aquí eliges qué gastos van en esta legalización.
+          </p>
           <div>
             <label className="text-xs font-semibold text-slate-500 mb-1 block">Tipo</label>
             <div className="flex gap-1.5">
@@ -456,7 +461,10 @@ export default function LegalizacionPage() {
   useEffect(load, []);
 
   const submitLeg = async (leg) => {
-    if (!confirm(`¿Enviar la Legalización #${leg.id} para aprobación? Después de enviarla no podrás modificarla sin autorización de gerencia/presidencia.`)) return;
+    const msg = leg.estado === 'rechazado'
+      ? `¿Reenviar la Legalización #${leg.id} con las correcciones? Volverá a revisión y aprobación del gerente.`
+      : `¿Enviar la Legalización #${leg.id} para aprobación? Después de enviarla no podrás modificarla (ni sus gastos) sin autorización de gerencia/presidencia.`;
+    if (!confirm(msg)) return;
     try {
       await legalizationAPI.submit(leg.id);
       load();
@@ -562,6 +570,11 @@ export default function LegalizacionPage() {
                     {leg.TravelRequest && <p className="text-xs text-slate-400">{leg.TravelRequest.consecutivo} — {leg.TravelRequest.ciudad_destino}</p>}
                     {leg.ciudades_visitadas && <p className="text-xs text-slate-400">{leg.ciudades_visitadas}</p>}
                     <p className="text-xs text-slate-400">{leg.expenses?.length || 0} gasto(s) · {leg.moneda || 'COP'}</p>
+                    {['enviado', 'revisado', 'aprobado'].includes(leg.estado) && (leg.expenses?.length || 0) > 0 && (
+                      <p className="text-[10px] text-slate-500 mt-1 flex items-center gap-1 flex-wrap">
+                        Facturas: {leg.expenses.filter(e => e.validado).length}/{leg.expenses.length} revisadas · {leg.expenses.filter(e => e.aprobado).length}/{leg.expenses.length} aprobadas
+                      </p>
+                    )}
                   </div>
                   <div className="text-right">
                     <StatusBadge status={leg.estado} />
@@ -573,7 +586,7 @@ export default function LegalizacionPage() {
                             <Edit size={11} /> Editar
                           </button>
                           <button onClick={() => submitLeg(leg)} className="text-[10px] text-white bg-colsein-500 hover:bg-colsein-600 rounded-lg px-2 py-1 font-semibold flex items-center gap-1">
-                            <Send size={11} /> Enviar
+                            <Send size={11} /> {leg.estado === 'rechazado' ? 'Reenviar' : 'Enviar'}
                           </button>
                         </>
                       )}
@@ -594,6 +607,7 @@ export default function LegalizacionPage() {
                     </div>
                   </div>
                 </div>
+                <MensajeRevisor obs={leg.ultima_observacion} estado={leg.estado} queCorregir="la legalización y sus gastos (pestaña Facturas)" />
               </div>
             );
           })

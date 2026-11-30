@@ -1,9 +1,10 @@
 import { useState, useRef } from 'react';
 import { X, Car, Bike, Plus, Check, Camera, Trash2, CheckCircle, AlertTriangle, MapPin, Receipt, Building2, DollarSign } from 'lucide-react';
-import { kmAPI, clientAPI, authorizationAPI } from '../services/api';
+import { kmAPI, authorizationAPI } from '../services/api';
 import { fmt, fmtNum, TARIFAS, TIPOS_TAXI, requiereFacturaTaxi, requiereAutorizacionTaxi } from '../utils/helpers';
 import { useAuth } from '../context/AuthContext';
 import MapKmPicker from './MapKmPicker';
+import ClientePicker, { CLIENTE_VACIO, asegurarCliente } from './ClientePicker';
 
 function PhotoUpload({ label, value, onChange, required, colorClass = 'border-emerald-500' }) {
   const ref = useRef(null);
@@ -46,12 +47,10 @@ export default function AddEntryModal({ onClose, onSaved }) {
     taxi_tipo: '', taxi_origen: '', taxi_destino: '', otros: '',
   });
   const [photos, setPhotos] = useState({ peaje: null, parqueadero: null, taxi: null, otros: null });
-  const [search, setSearch] = useState('');
-  const [clients, setClients] = useState([]);
-  const [showClients, setShowClients] = useState(false);
+  // Cliente buscado por nombre o NIT (si es nuevo se guarda al registrar la visita)
+  const [cliente, setCliente] = useState(CLIENTE_VACIO);
   const [saving, setSaving] = useState(false);
 
-  const [creatingClient, setCreatingClient] = useState(false);
   const [authState, setAuthState] = useState('idle'); // idle | sending | sent
   const [authEstado, setAuthEstado] = useState(null); // pendiente | autorizado (lo decide el backend)
   const [showMap, setShowMap] = useState(false);
@@ -81,32 +80,6 @@ export default function AddEntryModal({ onClose, onSaved }) {
       alert(err.response?.data?.error || 'No se pudo enviar la solicitud de autorización');
       setAuthState('idle');
     }
-  };
-
-  const searchClients = async (q) => {
-    setSearch(q);
-    if (q.length >= 2) {
-      try {
-        const { data } = await clientAPI.list({ search: q, limit: 8 });
-        setClients(data);
-        setShowClients(true);
-      } catch { setClients([]); }
-    } else { setShowClients(false); }
-  };
-
-  const createQuickClient = async () => {
-    if (!search.trim() || creatingClient) return;
-    setCreatingClient(true);
-    try {
-      const { data: newClient } = await clientAPI.create({ nombre: search.trim() });
-      u('cliente_nombre', newClient.nombre);
-      u('client_id', newClient.id);
-      setSearch('');
-      setShowClients(false);
-    } catch (err) {
-      alert('Error al crear cliente');
-    }
-    setCreatingClient(false);
   };
 
   // Km final menor que el inicial = lectura del odómetro imposible → se avisa y no se puede guardar
@@ -147,8 +120,12 @@ export default function AddEntryModal({ onClose, onSaved }) {
     if (!canSave) return;
     setSaving(true);
     try {
+      // Si el cliente no estaba guardado (y tiene NIT), se guarda por primera vez
+      const c = await asegurarCliente(cliente);
       const { data: entry } = await kmAPI.addEntry({
         ...form,
+        cliente_nombre: c.nombre.trim(),
+        client_id: c.client_id || null,
         km_inicial: parseInt(form.km_inicial) || 0,
         km_final: parseInt(form.km_final) || 0,
         peajes: peajeVal, parqueaderos: parqVal, taxis: taxiVal, otros: otrosVal,
@@ -193,29 +170,13 @@ export default function AddEntryModal({ onClose, onSaved }) {
           <input type="date" value={form.fecha} onChange={e => u('fecha', e.target.value)} className="input-field" />
         </div>
 
-        {/* Cliente */}
-        <div className="mb-3.5 relative">
-          <label className="label-field">Cliente</label>
-          <input placeholder="Buscar cliente..." value={form.cliente_nombre || search} onChange={e => { searchClients(e.target.value); u('cliente_nombre', ''); }} onFocus={() => search.length >= 2 && setShowClients(true)} className="input-field" />
-          {showClients && (
-            <div className="absolute top-full left-0 right-0 bg-white border border-slate-200 rounded-xl max-h-48 overflow-auto z-10 shadow-lg mt-1">
-              {clients.map(c => (
-                <button key={c.id} onClick={() => { u('cliente_nombre', c.nombre); u('client_id', c.id); setSearch(''); setShowClients(false); }} className="block w-full px-3.5 py-2.5 border-b border-slate-100 text-left hover:bg-slate-50">
-                  <p className="text-sm font-semibold">{c.nombre}</p>
-                  <p className="text-[11px] text-slate-400">{c.ciudad}</p>
-                </button>
-              ))}
-              {clients.length === 0 && search.length >= 2 && (
-                <div className="px-3.5 py-2.5 text-center">
-                  <p className="text-xs text-slate-400 mb-2">No se encontró "{search}"</p>
-                  <button onClick={createQuickClient} disabled={creatingClient} className="w-full flex items-center justify-center gap-1.5 py-2 bg-colsein-50 text-colsein-600 rounded-lg text-xs font-semibold hover:bg-colsein-100 transition-colors">
-                    <Plus size={14} />
-                    {creatingClient ? 'Creando...' : `Crear "${search}"`}
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+        {/* Cliente: búsqueda por nombre o por NIT */}
+        <div className="mb-3.5">
+          <ClientePicker
+            value={cliente}
+            labelNombre="Cliente"
+            onChange={(v) => { setCliente(v); u('cliente_nombre', v.nombre); u('client_id', v.client_id); }}
+          />
         </div>
 
         {/* Medio */}

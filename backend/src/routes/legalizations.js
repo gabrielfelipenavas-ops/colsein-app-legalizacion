@@ -4,6 +4,7 @@ const { auth, requireRole } = require('../middleware/auth');
 const { notify, notifyRoles } = require('../services/notifications');
 const { ROLES, GERENTES, VISORES, APROBADORES, REVISORES, puedeAprobar, aprobadoresDe } = require('../roles');
 const { recalculateKmReportsForExpenses } = require('../services/taxiExpenses');
+const { estaBloqueado, conObservaciones } = require('../services/flujo');
 
 // GET /api/legalizations — list user's legalizations
 router.get('/', auth, async (req, res) => {
@@ -19,7 +20,8 @@ router.get('/', auth, async (req, res) => {
       ],
       order: [['created_at', 'DESC']],
     });
-    res.json(legalizations);
+    // Incluye el último mensaje del revisor/gerente (p. ej. qué debe corregir)
+    res.json(await conObservaciones('legalizacion', legalizations));
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error al obtener legalizaciones' });
@@ -50,7 +52,7 @@ router.get('/pending', auth, requireRole(...VISORES), async (req, res) => {
     if ([ROLES.LIDER, ROLES.GERENTE_VENTAS, ROLES.GERENTE_AVEVA].includes(req.user.rol)) {
       legalizations = legalizations.filter((l) => puedeAprobar(req.user.rol, l.User?.rol));
     }
-    res.json(legalizations);
+    res.json(await conObservaciones('legalizacion', legalizations));
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error' });
@@ -117,7 +119,7 @@ router.put('/:id', auth, async (req, res) => {
     const leg = await db.ExpenseLegalization.findByPk(req.params.id);
     if (!leg) return res.status(404).json({ error: 'No encontrada' });
     if (leg.user_id !== req.user.id) return res.status(403).json({ error: 'No autorizado' });
-    if (['enviado', 'revisado', 'aprobado'].includes(leg.estado)) {
+    if (estaBloqueado(leg.estado)) {
       return res.status(400).json({ error: 'No se puede editar una legalización ya enviada. Solicita autorización de modificación para desbloquearla.' });
     }
 
@@ -162,7 +164,7 @@ router.put('/:id/expenses', auth, async (req, res) => {
     const leg = await db.ExpenseLegalization.findByPk(req.params.id);
     if (!leg) return res.status(404).json({ error: 'No encontrada' });
     if (leg.user_id !== req.user.id) return res.status(403).json({ error: 'No autorizado' });
-    if (['enviado', 'revisado', 'aprobado'].includes(leg.estado)) {
+    if (estaBloqueado(leg.estado)) {
       return res.status(400).json({ error: 'No se pueden modificar los gastos de una legalización ya enviada. Solicita autorización de modificación para desbloquearla.' });
     }
 
@@ -224,17 +226,20 @@ router.post('/:id/submit', auth, async (req, res) => {
       return res.status(400).json({ error: 'Esta legalización ya fue enviada. Solicita autorización de modificación para editarla.' });
     }
     if (leg.expenses.length === 0) return res.status(400).json({ error: 'Agrega al menos un gasto' });
+    const reenvio = leg.estado === 'rechazado';
 
     // El presidente no requiere autorización: sus legalizaciones quedan aprobadas al enviarlas
     if (req.user.rol === ROLES.PRESIDENTE) {
       await leg.update({ estado: 'aprobado', aprobado_por: req.user.id });
+      await db.Expense.update({ aprobado: true, aprobado_por: req.user.id, fecha_aprobacion: new Date() }, { where: { legalization_id: leg.id } });
       if (leg.travel_request_id) {
         await db.TravelRequest.update({ estado: 'legalizado' }, { where: { id: leg.travel_request_id } });
       }
       return res.json(leg);
     }
 
-    await leg.update({ estado: 'enviado' });
+    // Al reenviar tras una devolución, la revisión empieza de nuevo
+    await leg.update({ estado: 'enviado', revisado_por: null, aprobado_por: null });
 
     // Update travel request status if linked
     if (leg.travel_request_id) {
@@ -246,8 +251,8 @@ router.post('/:id/submit', auth, async (req, res) => {
     const total = parseFloat(leg.gasto_real_total || 0).toLocaleString('es-CO');
     notifyRoles([...aprobadoresDe(leg.User?.rol), ROLES.ASISTENTE_GERENCIA], {
       tipo: 'enviado',
-      titulo: 'Nueva legalización pendiente de aprobación',
-      mensaje: `${leg.User?.nombre || 'Un usuario'} envió la Legalización #${leg.id} por COP $${total} con ${leg.expenses.length} gasto(s).`,
+      titulo: reenvio ? 'Legalización corregida, pendiente de revisión' : 'Nueva legalización pendiente de aprobación',
+      mensaje: `${leg.User?.nombre || 'Un usuario'} ${reenvio ? 'corrigió y reenvió' : 'envió'} la Legalización #${leg.id} por COP $${total} con ${leg.expenses.length} gasto(s).`,
       ref_tipo: 'legalizacion',
       ref_id: leg.id,
     }).catch(() => {});
@@ -304,10 +309,10 @@ router.post('/:id/review', auth, requireRole(...REVISORES), async (req, res) => 
     notify({
       user_id: leg.user_id,
       tipo: action === 'revisar' ? 'info' : 'rechazado',
-      titulo: action === 'revisar' ? 'Legalización revisada' : 'Legalización devuelta',
+      titulo: action === 'revisar' ? 'Legalización revisada' : 'Legalización devuelta para corrección',
       mensaje: action === 'revisar'
         ? `Tu Legalización #${leg.id} fue revisada por ${req.user.nombre} y pasa a aprobación.`
-        : `Tu Legalización #${leg.id} fue devuelta por ${req.user.nombre}. Revisa los comentarios y vuelve a enviarla.`,
+        : `Tu Legalización #${leg.id} fue devuelta por ${req.user.nombre} para corrección: "${comentarios}". Ya puedes modificar la legalización y sus gastos y volver a enviarla.`,
       ref_tipo: 'legalizacion',
       ref_id: leg.id,
       comentarios,
@@ -353,16 +358,31 @@ router.post('/:id/approve', auth, requireRole(...APROBADORES), async (req, res) 
     }
 
     const { action, comentarios } = req.body;
+    if (!['aprobar', 'rechazar'].includes(action)) {
+      return res.status(400).json({ error: 'Acción inválida: usa "aprobar" o "rechazar"' });
+    }
     if (action === 'rechazar' && !comentarios?.trim()) {
-      return res.status(400).json({ error: 'Para rechazar debes incluir un comentario explicando el motivo' });
+      return res.status(400).json({ error: 'Para devolver la legalización debes escribir qué debe corregir el colaborador' });
     }
 
+    // "rechazar" = devolver para corrección: queda en `rechazado`, el
+    // colaborador ve el mensaje, corrige gastos/legalización y la reenvía; el
+    // gerente la vuelve a recibir hasta aprobarla.
     const nuevoEstado = action === 'aprobar' ? 'aprobado' : 'rechazado';
 
     await leg.update({
       estado: nuevoEstado,
       [action === 'aprobar' ? 'aprobado_por' : 'revisado_por']: req.user.id,
     });
+
+    // Al aprobar la legalización, todas sus facturas quedan con el visto bueno
+    // "Aprobado" del gerente (las que no lo tuvieran ya).
+    if (action === 'aprobar') {
+      await db.Expense.update(
+        { aprobado: true, aprobado_por: req.user.id, fecha_aprobacion: new Date() },
+        { where: { legalization_id: leg.id, aprobado: false } }
+      );
+    }
 
     await db.Approval.create({
       tipo: 'legalizacion',
@@ -377,10 +397,10 @@ router.post('/:id/approve', auth, requireRole(...APROBADORES), async (req, res) 
     notify({
       user_id: leg.user_id,
       tipo: action === 'aprobar' ? 'aprobado' : 'rechazado',
-      titulo: action === 'aprobar' ? 'Legalización aprobada' : 'No se pudo legalizar',
+      titulo: action === 'aprobar' ? 'Legalización aprobada' : 'Legalización devuelta: requiere cambios',
       mensaje: action === 'aprobar'
         ? `Tu Legalización #${leg.id} fue aprobada por ${req.user.nombre}.`
-        : `Tu Legalización #${leg.id} no fue autorizada por ${req.user.nombre}.`,
+        : `${req.user.nombre} te pide cambios en la Legalización #${leg.id}: "${comentarios}". Ya puedes modificar la legalización y sus gastos y volver a enviarla.`,
       ref_tipo: 'legalizacion',
       ref_id: leg.id,
       comentarios,

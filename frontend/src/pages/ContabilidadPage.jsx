@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Calculator, Download, Settings, ChevronDown, ChevronUp, Save, FileSpreadsheet } from 'lucide-react';
 import { accountingAPI, reportAPI } from '../services/api';
+import VistosBuenos from '../components/VistosBuenos';
 import { fmt, monthName } from '../utils/helpers';
 
 async function descargarBlob(promise, filename) {
@@ -169,6 +170,7 @@ export default function ContabilidadPage() {
                   <div className="min-w-0">
                     <p className="font-semibold text-slate-700 truncate">{CAT_LABELS[g.categoria] || g.categoria} · {g.establecimiento || 's/n'}</p>
                     <p className="text-[10px] text-slate-400">{g.fecha}{g.numero_factura ? ` · ${g.numero_factura}` : ''}{parseFloat(g.impoconsumo) > 0 ? ` · INC ${fmt(g.impoconsumo)}` : ''}</p>
+                    <div className="mt-0.5"><VistosBuenos validado={g.validado} aprobado={g.aprobado} size="xs" /></div>
                   </div>
                   <div className="text-right shrink-0 ml-2">
                     <p className="font-bold text-teal-700">{fmt(g.valor_legalizable != null ? g.valor_legalizable : g.valor)}</p>

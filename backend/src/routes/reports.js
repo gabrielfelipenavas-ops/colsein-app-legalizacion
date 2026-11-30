@@ -3,7 +3,7 @@ const db = require('../models');
 const { Op } = require('sequelize');
 const { auth, requireRole } = require('../middleware/auth');
 const { generateKilometrageExcel, generateLegalizationExcel, generateAnticipoExcel } = require('../services/excelGenerator');
-const { generateLegalizationPdf } = require('../services/pdfGenerator');
+const { generateLegalizationPdfBuffer } = require('../services/pdfGenerator');
 const archivos = require('../services/archivos');
 const { legalizedTaxiEntryIds } = require('../services/taxiExpenses');
 
@@ -100,11 +100,11 @@ router.get('/legalizacion/:id/pdf', auth, async (req, res) => {
     ]);
 
     const filename = `Legalizacion_Gastos_${leg.User.nombre.replace(/\s/g, '_')}_${leg.id}.pdf`;
+    // Se genera completo en memoria para poder incrustar los soportes en PDF
+    const pdf = await generateLegalizationPdfBuffer(leg, leg.expenses, leg.User, leg.TravelRequest, { revisor, aprobador });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    const doc = await generateLegalizationPdf(leg, leg.expenses, leg.User, leg.TravelRequest, { revisor, aprobador });
-    doc.pipe(res);
-    doc.end();
+    res.send(pdf);
   } catch (err) {
     console.error('Legalization PDF error:', err);
     if (!res.headersSent) res.status(500).json({ error: 'Error al generar el PDF' });

@@ -4,7 +4,19 @@ const { auth, requireRole } = require('../middleware/auth');
 const upload = require('../middleware/upload');
 const path = require('path');
 const { validarFechaGasto } = require('../utils/dates');
-const { ROLES, REVISORES } = require('../roles');
+const { ROLES, REVISORES, APROBADORES, puedeAprobar } = require('../roles');
+const { estaBloqueado } = require('../services/flujo');
+
+// ¿El gasto está atado a una legalización ya enviada (enviada / revisada /
+// aprobada)? Entonces no se puede modificar ni borrar hasta que la devuelvan
+// para corrección o se autorice una modificación. Los gastos sueltos o en una
+// legalización en borrador/devuelta sí se pueden modificar.
+async function legalizacionBloqueada(expense) {
+  if (!expense.legalization_id) return null;
+  const leg = await db.ExpenseLegalization.findByPk(expense.legalization_id, { attributes: ['id', 'estado'] });
+  return leg && estaBloqueado(leg.estado) ? leg : null;
+}
+const MSG_BLOQUEADO = (leg) => `Este gasto pertenece a la Legalización #${leg.id}, que ya fue enviada para aprobación. Para modificarlo solicita autorización de modificación de la legalización (o espera a que te la devuelvan para corrección).`;
 
 const CATEGORIAS_VALIDAS = ['alojamiento', 'alimentacion', 'transportes', 'imprevistos', 'representacion', 'peaje', 'parqueadero', 'taxi', 'otro'];
 const MEDIOS_PAGO_VALIDOS = ['efectivo', 'tarjeta_debito', 'tarjeta_credito'];
@@ -95,8 +107,13 @@ router.get('/', auth, async (req, res) => {
     if (req.query.categoria) where.categoria = req.query.categoria;
     if (req.query.fecha_desde) where.fecha = { [db.Sequelize.Op.gte]: req.query.fecha_desde };
 
-    const expenses = await db.Expense.findAll({ where, order: [['fecha', 'DESC']] });
-    res.json(expenses);
+    const expenses = await db.Expense.findAll({
+      where,
+      include: [{ model: db.ExpenseLegalization, attributes: ['id', 'estado'] }],
+      order: [['fecha', 'DESC']],
+    });
+    // `bloqueado`: el gasto está en una legalización ya enviada (no editable)
+    res.json(expenses.map((e) => ({ ...e.toJSON(), bloqueado: !!(e.ExpenseLegalization && estaBloqueado(e.ExpenseLegalization.estado)) })));
   } catch (err) {
     res.status(500).json({ error: 'Error al obtener gastos' });
   }
@@ -317,6 +334,8 @@ router.put('/:id', auth, upload.single('imagen'), async (req, res) => {
     if (expense.kilometrage_entry_id) {
       return res.status(400).json({ error: 'Este taxi se registró en Kilometraje: edítalo desde esa pestaña y el gasto se actualiza solo.' });
     }
+    const legBloq = await legalizacionBloqueada(expense);
+    if (legBloq) return res.status(400).json({ error: MSG_BLOQUEADO(legBloq) });
 
     const allowed = ['categoria', 'fecha', 'establecimiento', 'nit_establecimiento',
       'direccion', 'valor', 'iva', 'impoconsumo', 'servicio', 'propina', 'medio_pago', 'numero_factura', 'cufe', 'observaciones'];
@@ -348,6 +367,10 @@ router.put('/:id', auth, upload.single('imagen'), async (req, res) => {
       propina: updates.propina !== undefined ? updates.propina : expense.propina,
     });
 
+    // El gasto cambió: los vistos buenos anteriores (revisado / aprobado) ya no
+    // aplican y la asistente y el gerente deben volver a verlo.
+    Object.assign(updates, { validado: false, revisado_por: null, fecha_revision: null, aprobado: false, aprobado_por: null, fecha_aprobacion: null });
+
     await expense.update(updates);
     res.json(expense);
   } catch (err) {
@@ -363,10 +386,17 @@ router.put('/:id/validate', auth, requireRole(...REVISORES, ROLES.CONTABILIDAD),
   try {
     const expense = await db.Expense.findByPk(req.params.id);
     if (!expense) return res.status(404).json({ error: 'No encontrado' });
+    if (expense.user_id === req.user.id) {
+      return res.status(403).json({ error: 'No puedes revisar tus propias facturas' });
+    }
 
     const { validado, observaciones } = req.body;
     const updates = {};
-    if (validado !== undefined) updates.validado = !!validado;
+    if (validado !== undefined) {
+      updates.validado = !!validado;
+      updates.revisado_por = validado ? req.user.id : null;
+      updates.fecha_revision = validado ? new Date() : null;
+    }
     if (observaciones !== undefined) updates.observaciones = observaciones;
     if (Object.keys(updates).length === 0) {
       return res.status(400).json({ error: 'Nada que actualizar: envía "validado" y/u "observaciones"' });
@@ -380,6 +410,32 @@ router.put('/:id/validate', auth, requireRole(...REVISORES, ROLES.CONTABILIDAD),
   }
 });
 
+// PUT /api/expenses/:id/approve — el gerente que aprueba la legalización da
+// el visto bueno ("Aprobado") factura por factura. Con "Revisado" (asistente)
+// y "Aprobado" (gerente) en verde, la factura pasa a contabilidad.
+router.put('/:id/approve', auth, requireRole(...APROBADORES), async (req, res) => {
+  try {
+    const expense = await db.Expense.findByPk(req.params.id, { include: [{ model: db.User, attributes: ['id', 'rol'] }] });
+    if (!expense) return res.status(404).json({ error: 'No encontrado' });
+    if (expense.user_id === req.user.id) {
+      return res.status(403).json({ error: 'No puedes aprobar tus propias facturas' });
+    }
+    if (!puedeAprobar(req.user.rol, expense.User?.rol)) {
+      return res.status(403).json({ error: 'Esta factura debe aprobarla un nivel superior (gerencia / presidencia)' });
+    }
+    const aprobado = req.body.aprobado !== undefined ? !!req.body.aprobado : !expense.aprobado;
+    await expense.update({
+      aprobado,
+      aprobado_por: aprobado ? req.user.id : null,
+      fecha_aprobacion: aprobado ? new Date() : null,
+    });
+    res.json(expense);
+  } catch (err) {
+    console.error('Approve expense error:', err);
+    res.status(500).json({ error: 'Error al aprobar la factura' });
+  }
+});
+
 // DELETE /api/expenses/:id
 router.delete('/:id', auth, async (req, res) => {
   try {
@@ -388,6 +444,8 @@ router.delete('/:id', auth, async (req, res) => {
     if (expense.kilometrage_entry_id) {
       return res.status(400).json({ error: 'Este taxi se registró en Kilometraje: elimínalo o ponle valor 0 desde esa pestaña.' });
     }
+    const legBloq = await legalizacionBloqueada(expense);
+    if (legBloq) return res.status(400).json({ error: MSG_BLOQUEADO(legBloq) });
     await expense.destroy();
     res.json({ message: 'Eliminado' });
   } catch (err) {
