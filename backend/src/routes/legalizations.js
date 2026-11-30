@@ -5,12 +5,18 @@ const { notify, notifyRoles } = require('../services/notifications');
 const { ROLES, GERENTES, VISORES, APROBADORES, REVISORES, puedeAprobar, aprobadoresDe } = require('../roles');
 const { recalculateKmReportsForExpenses } = require('../services/taxiExpenses');
 const { estaBloqueado, conObservaciones } = require('../services/flujo');
+const { idsVisibles, puedeVerDe, enSuEquipo } = require('../services/equipo');
 
 // GET /api/legalizations — list user's legalizations
 router.get('/', auth, async (req, res) => {
   try {
     const where = {};
     if (!VISORES.includes(req.user.rol)) where.user_id = req.user.id;
+    else {
+      // El líder regional solo ve las suyas y las de su equipo (sus zonas)
+      const ids = await idsVisibles(req.user);
+      if (ids) where.user_id = ids;
+    }
     const legalizations = await db.ExpenseLegalization.findAll({
       where,
       include: [
@@ -35,6 +41,9 @@ router.get('/pending', auth, requireRole(...VISORES), async (req, res) => {
     if (req.user.rol === 'lider_regional') where.estado = 'enviado';
     else if (['gerente_ventas', 'gerente_aveva'].includes(req.user.rol)) where.estado = ['enviado', 'revisado'];
     else where.estado = ['enviado', 'revisado', 'aprobado', 'rechazado']; // dirección/auditoría ven todo
+    // El líder regional solo ve lo de su equipo (sus zonas)
+    const idsEquipo = await idsVisibles(req.user);
+    if (idsEquipo) where.user_id = idsEquipo;
 
     let legalizations = await db.ExpenseLegalization.findAll({
       where,
@@ -71,7 +80,7 @@ router.get('/:id', auth, async (req, res) => {
     });
     if (!leg) return res.status(404).json({ error: 'No encontrada' });
     // Solo el dueño o un aprobador pueden verla (evita ver legalizaciones ajenas por ID)
-    if (leg.user_id !== req.user.id && !VISORES.includes(req.user.rol)) {
+    if (!(await puedeVerDe(req.user, leg.user_id))) {
       return res.status(403).json({ error: 'No tienes permiso para ver esta legalización' });
     }
     res.json(leg);
@@ -355,6 +364,10 @@ router.post('/:id/approve', auth, requireRole(...APROBADORES), async (req, res) 
     // presidente; las de los gerentes, SOLO el presidente.
     if (!puedeAprobar(req.user.rol, leg.User?.rol)) {
       return res.status(403).json({ error: 'Esta legalización debe ser autorizada por un nivel superior (gerencia / presidencia)' });
+    }
+    // El líder regional solo aprueba lo de su equipo
+    if (!(await enSuEquipo(req.user, leg.user_id))) {
+      return res.status(403).json({ error: 'Esta solicitud no es de tu equipo: solo puedes ver y aprobar lo de los colaboradores de tus zonas.' });
     }
 
     const { action, comentarios } = req.body;

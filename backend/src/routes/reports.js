@@ -4,6 +4,7 @@ const { Op } = require('sequelize');
 const { auth, requireRole } = require('../middleware/auth');
 const { generateKilometrageExcel, generateLegalizationExcel, generateAnticipoExcel } = require('../services/excelGenerator');
 const { generateLegalizationPdfBuffer } = require('../services/pdfGenerator');
+const { puedeVerDe } = require('../services/equipo');
 const archivos = require('../services/archivos');
 const { legalizedTaxiEntryIds } = require('../services/taxiExpenses');
 
@@ -23,7 +24,7 @@ router.get('/kilometraje/:reportId/excel', auth, async (req, res) => {
       ],
     });
     if (!report) return res.status(404).json({ error: 'Reporte no encontrado' });
-    if (report.user_id !== req.user.id && !VISORES.includes(req.user.rol)) {
+    if (!(await puedeVerDe(req.user, report.user_id))) {
       return res.status(403).json({ error: 'No tienes permiso para descargar este reporte' });
     }
 
@@ -59,7 +60,7 @@ router.get('/legalizacion/:id/excel', auth, async (req, res) => {
       ],
     });
     if (!leg) return res.status(404).json({ error: 'Legalización no encontrada' });
-    if (leg.user_id !== req.user.id && !VISORES.includes(req.user.rol)) {
+    if (!(await puedeVerDe(req.user, leg.user_id))) {
       return res.status(403).json({ error: 'No tienes permiso para descargar esta legalización' });
     }
 
@@ -89,7 +90,7 @@ router.get('/legalizacion/:id/pdf', auth, async (req, res) => {
       ],
     });
     if (!leg) return res.status(404).json({ error: 'Legalización no encontrada' });
-    if (leg.user_id !== req.user.id && !VISORES.includes(req.user.rol)) {
+    if (!(await puedeVerDe(req.user, leg.user_id))) {
       return res.status(403).json({ error: 'No tienes permiso para descargar esta legalización' });
     }
 
@@ -118,7 +119,7 @@ router.get('/legalizacion/:id/facturas', auth, async (req, res) => {
       include: [{ model: db.Expense, as: 'expenses' }, { model: db.User, attributes: ['nombre'] }],
     });
     if (!leg) return res.status(404).json({ error: 'Legalización no encontrada' });
-    if (leg.user_id !== req.user.id && !VISORES.includes(req.user.rol)) {
+    if (!(await puedeVerDe(req.user, leg.user_id))) {
       return res.status(403).json({ error: 'No tienes permiso para descargar estas facturas' });
     }
 
@@ -157,7 +158,7 @@ router.get('/anticipo/:id/excel', auth, async (req, res) => {
       include: [{ model: db.User, attributes: ['id', 'nombre', 'cedula', 'zona'] }],
     });
     if (!anticipo) return res.status(404).json({ error: 'Anticipo no encontrado' });
-    if (anticipo.user_id !== req.user.id && !VISORES.includes(req.user.rol)) {
+    if (!(await puedeVerDe(req.user, anticipo.user_id))) {
       return res.status(403).json({ error: 'No tienes permiso para descargar este anticipo' });
     }
     const wb = await generateAnticipoExcel(anticipo, anticipo.User);

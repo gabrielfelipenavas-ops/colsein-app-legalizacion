@@ -6,6 +6,7 @@ const path = require('path');
 const { validarFechaGasto } = require('../utils/dates');
 const { ROLES, REVISORES, APROBADORES, puedeAprobar } = require('../roles');
 const { estaBloqueado } = require('../services/flujo');
+const { enSuEquipo } = require('../services/equipo');
 
 // ¿El gasto está atado a una legalización ya enviada (enviada / revisada /
 // aprobada)? Entonces no se puede modificar ni borrar hasta que la devuelvan
@@ -422,6 +423,10 @@ router.put('/:id/approve', auth, requireRole(...APROBADORES), async (req, res) =
     }
     if (!puedeAprobar(req.user.rol, expense.User?.rol)) {
       return res.status(403).json({ error: 'Esta factura debe aprobarla un nivel superior (gerencia / presidencia)' });
+    }
+    // El líder regional solo aprueba facturas de su equipo
+    if (!(await enSuEquipo(req.user, expense.user_id))) {
+      return res.status(403).json({ error: 'Esta factura no es de tu equipo.' });
     }
     const aprobado = req.body.aprobado !== undefined ? !!req.body.aprobado : !expense.aprobado;
     await expense.update({

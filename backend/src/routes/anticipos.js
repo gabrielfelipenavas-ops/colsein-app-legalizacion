@@ -3,6 +3,7 @@ const { body } = require('express-validator');
 const db = require('../models');
 const { auth, requireRole } = require('../middleware/auth');
 const { notify, notifyRoles } = require('../services/notifications');
+const { idsVisibles, puedeVerDe, enSuEquipo } = require('../services/equipo');
 const { ROLES, GERENTES, VISORES, APROBADORES, puedeAprobar, aprobadoresDe } = require('../roles');
 
 // GET /api/anticipos
@@ -10,6 +11,11 @@ router.get('/', auth, async (req, res) => {
   try {
     const where = {};
     if (!VISORES.includes(req.user.rol)) where.user_id = req.user.id;
+    else {
+      // El líder regional solo ve los suyos y los de su equipo (sus zonas)
+      const ids = await idsVisibles(req.user);
+      if (ids) where.user_id = ids;
+    }
     const requests = await db.TravelRequest.findAll({
       where,
       include: [{ model: db.User, attributes: ['id', 'nombre', 'zona'] }],
@@ -31,6 +37,10 @@ router.get('/pending', auth, requireRole(...VISORES), async (req, res) => {
     } else {
       where.estado = 'enviado';
     }
+
+    // El líder regional solo ve lo de su equipo (sus zonas)
+    const idsEquipo = await idsVisibles(req.user);
+    if (idsEquipo) where.user_id = idsEquipo;
 
     let requests = await db.TravelRequest.findAll({
       where,
@@ -143,6 +153,10 @@ router.post('/:id/approve', auth, requireRole(...APROBADORES), async (req, res) 
     // Jerarquía: lo de los gerentes SOLO lo autoriza el presidente
     if (!puedeAprobar(req.user.rol, request.User?.rol)) {
       return res.status(403).json({ error: 'Este anticipo debe ser autorizado por un nivel superior (gerencia / presidencia)' });
+    }
+    // El líder regional solo aprueba lo de su equipo
+    if (!(await enSuEquipo(req.user, request.user_id))) {
+      return res.status(403).json({ error: 'Esta solicitud no es de tu equipo: solo puedes ver y aprobar lo de los colaboradores de tus zonas.' });
     }
 
     const { action, comentarios } = req.body;

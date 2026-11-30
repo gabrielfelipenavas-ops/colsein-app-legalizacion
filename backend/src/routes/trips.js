@@ -75,7 +75,9 @@ router.get('/', auth, async (req, res) => {
         return d.getMonth() + 1 === mes && d.getFullYear() === anio;
       });
     }
-    res.json(list);
+    // El trazo (miles de puntos) solo se envía para los recorridos sin
+    // confirmar, que son los que la app puede reanudar; así la lista pesa poco.
+    res.json(list.map((t) => (t.estado === 'confirmado' ? { ...t.toJSON(), track: null } : t)));
   } catch (err) {
     console.error('List trips error:', err);
     res.status(500).json({ error: 'Error al obtener recorridos' });

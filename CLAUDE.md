@@ -78,6 +78,9 @@ Vendedor envía → Líder Regional revisa → Gerente Ventas aprueba → Contro
 - Clientes por nombre o NIT: GET /api/clients?search= busca en ambos (NIT sin puntos ni dígito de verificación); POST /api/clients no duplica por NIT y responde `nuevo: true|false` (`components/ClientePicker.jsx`)
 - Soportes en PDF: se incrustan (pdf-lib) dentro del PDF de la legalización (`generateLegalizationPdfBuffer`)
 
+- Equipo del líder regional (`services/equipo.js`): el líder SOLO ve, descarga y aprueba lo suyo y lo de su equipo = comerciales de sus zonas (`GRUPOS_ZONA`: Bogotá+Santander, Antioquia+Eje Cafetero; comparación sin tildes) + usuarios con `lider_regional_id` = él (la asignación explícita manda sobre la zona). Aplica a listas y pendientes de legalizaciones/kilometraje/anticipos, GET por id, descargas de `reports.js`, aprobaciones, lista de usuarios y avisos (`notifyRoles` con `emisor`). Los demás VISORES no tienen esta restricción
+- Inicio de sesión: el correo se compara en minúsculas y sin espacios, y se guarda así al crear/editar usuarios
+
 ## API principal
 - POST /api/auth/login — { email, password } → { token, user }
 - GET/POST /api/kilometraje/entries — CRUD registros diarios

@@ -7,6 +7,7 @@ const { notify, notifyRoles } = require('../services/notifications');
 const { ROLES, GERENTES, VISORES, APROBADORES, REVISORES, puedeAprobar, aprobadoresDe } = require('../roles');
 const { syncTaxiExpense, removeTaxiExpense, recalculateKmReport } = require('../services/taxiExpenses');
 const { estaBloqueado, conObservaciones } = require('../services/flujo');
+const { idsVisibles, puedeVerDe, enSuEquipo } = require('../services/equipo');
 
 const MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 const periodoDe = (r) => `${MESES[r.periodo_mes - 1]} ${r.periodo_anio}`;
@@ -53,7 +54,7 @@ router.get('/reports/:id', auth, async (req, res) => {
     });
     if (!report) return res.status(404).json({ error: 'Reporte no encontrado' });
     // Solo el dueño o un aprobador pueden ver el reporte (evita ver datos ajenos por ID)
-    if (report.user_id !== req.user.id && !VISORES.includes(req.user.rol)) {
+    if (!(await puedeVerDe(req.user, report.user_id))) {
       return res.status(403).json({ error: 'No tienes permiso para ver este reporte' });
     }
     res.json(report);
@@ -281,6 +282,7 @@ router.post('/reports/:id/submit', auth, async (req, res) => {
     const periodo = periodoDe(report);
     const total = parseFloat(report.valor_total || 0).toLocaleString('es-CO');
     notifyRoles(destinatarios, {
+      emisor: req.user, // de los líderes regionales, solo se avisa al de su equipo
       tipo: 'enviado',
       titulo: reenvio ? 'Kilometraje corregido, pendiente de revisión' : 'Nuevo reporte de kilometraje pendiente',
       mensaje: `${req.user.nombre} ${reenvio ? 'corrigió y reenvió' : 'envió'} el Reporte de Kilometraje de ${periodo} por COP $${total}.`,
@@ -369,6 +371,10 @@ router.post('/reports/:id/approve', auth, requireRole(...APROBADORES), async (re
     if (!puedeAprobar(req.user.rol, report.User?.rol)) {
       return res.status(403).json({ error: 'Este reporte debe ser autorizado por un nivel superior (gerencia / presidencia)' });
     }
+    // El líder regional solo aprueba lo de su equipo
+    if (!(await enSuEquipo(req.user, report.user_id))) {
+      return res.status(403).json({ error: 'Esta solicitud no es de tu equipo: solo puedes ver y aprobar lo de los colaboradores de tus zonas.' });
+    }
 
     if (!['enviado', 'revisado'].includes(report.estado)) {
       return res.status(400).json({ error: 'Solo se pueden aprobar o devolver reportes enviados o en revisión' });
@@ -444,8 +450,13 @@ router.get('/pending', auth, requireRole(...VISORES), async (req, res) => {
     else if (['gerente_ventas', 'gerente_aveva'].includes(req.user.rol)) estado = ['enviado', 'revisado'];
     else estado = ['enviado', 'revisado', 'aprobado', 'rechazado']; // gerente_general, presidente, control_interno, contabilidad: ven todo
 
+    const wherePend = { estado };
+    // El líder regional solo ve lo de su equipo (sus zonas)
+    const idsEquipo = await idsVisibles(req.user);
+    if (idsEquipo) wherePend.user_id = idsEquipo;
+
     let reports = await db.KilometrageReport.findAll({
-      where: { estado },
+      where: wherePend,
       include: [
         { model: db.User, attributes: ['id', 'nombre', 'zona', 'email', 'cedula', 'vehiculo_tipo', 'placa', 'rol'] },
         { model: db.KilometrageEntry, as: 'entries', include: [{ model: db.Client }] },

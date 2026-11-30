@@ -269,6 +269,11 @@ export default function UsuariosPage() {
                   </select>
                 </div>
               </div>
+              <p className="text-[10px] text-slate-500 -mt-1 leading-relaxed">
+                {form.rol === 'lider_regional'
+                  ? <>Este líder verá y aprobará solo lo de los comerciales de <strong>su zona</strong> (Bogotá incluye Santander; Antioquia incluye Eje Cafetero) y de quienes lo tengan asignado como líder. Verifica que su <strong>zona</strong> sea la correcta.</>
+                  : <>El líder regional solo ve lo de su equipo. Si no eliges líder, se toma por la <strong>zona</strong>: Bogotá y Santander → líder de Bogotá; Antioquia y Eje Cafetero → líder de Antioquia.</>}
+              </p>
 
               {(form.rol === 'comercial' || form.rol === 'lider_regional') && (
                 <div className="grid grid-cols-2 gap-2">
